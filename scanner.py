@@ -20,9 +20,13 @@ except (ImportError, AttributeError):
     try:
         from config import FO_STOCKS as TICKERS
     except (ImportError, AttributeError):
-        TICKERS = ["RELIANCE", "TCS", "HDFC", "INFY", "HINDUNILVR", "ICICIBANK", "ITC", "SBIN", "BHARTIARTL", "KOTAKBANK"]
+        TICKERS = ["RELIANCE.NS", "TCS.NS", "HDFC.NS", "INFY.NS", "HINDUNILVR.NS", 
+                   "ICICIBANK.NS", "ITC.NS", "SBIN.NS", "BHARTIARTL.NS", "KOTAKBANK.NS"]
     START_DATE = (datetime.now() - timedelta(days=365)).strftime("%Y-%m-%d")
     END_DATE = datetime.now().strftime("%Y-%m-%d")
+
+# Ensure tickers have .NS suffix
+TICKERS = [ticker if ticker.endswith('.NS') else ticker + '.NS' for ticker in TICKERS]
 
 try:
     from sector_map import get_sector
@@ -41,12 +45,18 @@ def fetch_data(tickers, start_date, end_date):
     
     for ticker in iterator:
         try:
-            ticker_clean = ticker.replace(".NS", "").strip()
-            stock = yf.Ticker(ticker_clean)
+            # yfinance expects .NS for NSE stocks
+            stock = yf.Ticker(ticker)
             hist = stock.history(start=start_date, end=end_date, interval="1d")
             if not hist.empty and len(hist) > 20:
-                data[ticker_clean] = hist['Close']
-        except Exception:
+                # Store without .NS for cleaner display
+                clean_ticker = ticker.replace('.NS', '')
+                data[clean_ticker] = hist['Close']
+                print(f"  ✓ Loaded {clean_ticker}")
+            else:
+                print(f"  ✗ No data for {ticker}")
+        except Exception as e:
+            print(f"  ✗ Failed {ticker}: {str(e)[:50]}")
             continue
     return pd.DataFrame(data).dropna()
 
@@ -103,6 +113,9 @@ def analyze_pair(ticker1, ticker2, prices, sector_map):
 
 def create_optimized_zip(output_dir, zip_name):
     """Create optimized ZIP with compression"""
+    if not os.path.exists(output_dir):
+        return
+    
     with zipfile.ZipFile(zip_name, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as zipf:
         for file in os.listdir(output_dir):
             if file.endswith('.xlsx'):
@@ -128,10 +141,15 @@ def main():
     prices = fetch_data(TICKERS, START_DATE, END_DATE)
     
     if prices.empty:
-        print("    ERROR: No data available")
+        print("    ERROR: No data available for any stock")
+        print("    Please check ticker symbols and internet connection")
         return
     
     print(f"    Successfully loaded {len(prices.columns)} stocks")
+    
+    if len(prices.columns) < 2:
+        print("    ERROR: Need at least 2 stocks for pair trading")
+        return
     
     print(f"\n[3] Building sector map...")
     try:
@@ -165,7 +183,7 @@ def main():
             if result:
                 results.append(result)
             processed += 1
-            if processed % 100 == 0:
+            if processed % 50 == 0 or processed == len(pairs):
                 print(f"    Processed {processed}/{len(pairs)} pairs")
     
     if not results:
@@ -206,12 +224,13 @@ def main():
     
     print(f"\n[8] Creating ZIP archive...")
     create_optimized_zip(output_dir, "pair_signals.zip")
-    print(f"    ✓ pair_signals.zip created")
+    if os.path.exists("pair_signals.zip"):
+        print(f"    ✓ pair_signals.zip created")
     
     print("\n" + "=" * 60)
     print("SCAN COMPLETE")
     print(f"  Total pairs found: {len(df)}")
-    print(f"  Final trading pairs: {len(df_final)}")
+    print(f"  Final trading pairs: {len(df_final) if 'df_final' in locals() else 0}")
     print("=" * 60)
 
 if __name__ == "__main__":
