@@ -36,10 +36,10 @@ CORR_THRESHOLD = 0.70
 COINT_PVALUE_THRESHOLD = 0.05
 
 # Maximum annualized spread volatility
-VOL_THRESHOLD = 0.50
+VOL_THRESHOLD = 0.80
 
 # Minimum average 20-day volume
-AVG_VOL_THRESHOLD = 100000
+AVG_VOL_THRESHOLD = 50000
 
 # ====================== SCORING WEIGHTS ======================
 # These can be tuned for different strategies
