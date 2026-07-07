@@ -213,3 +213,62 @@ same_sector.to_excel(
 print("=" * 50)
 print("✅ Beta Excel Saved : pair_signals_beta.xlsx")
 print("=" * 50)
+print("=" * 50)
+print("💰 LIQUIDITY FILTER")
+print("=" * 50)
+
+volume_list = []
+
+for _, row in same_sector.iterrows():
+
+    s1 = row["Stock1"]
+    s2 = row["Stock2"]
+
+    try:
+        v1 = data[s1]["Volume"].tail(20).mean()
+    except:
+        v1 = 0
+
+    try:
+        v2 = data[s2]["Volume"].tail(20).mean()
+    except:
+        v2 = 0
+
+    volume_list.append(min(v1, v2))
+
+same_sector["AvgVolume"] = volume_list
+
+liquid_pairs = same_sector[
+    same_sector["AvgVolume"] > 100000
+].copy()
+
+print(f"Pairs Before Liquidity Filter : {len(same_sector)}")
+print(f"Pairs After Liquidity Filter  : {len(liquid_pairs)}")
+
+print("=" * 50)
+print("TOP 20 LIQUID PAIRS")
+print("=" * 50)
+
+print(
+    liquid_pairs[
+        [
+            "Stock1",
+            "Stock2",
+            "Correlation",
+            "P-Value",
+            "Z-Score",
+            "Beta",
+            "AvgVolume",
+            "Signal"
+        ]
+    ].head(20)
+)
+
+liquid_pairs.to_excel(
+    "pair_signals_liquid.xlsx",
+    index=False
+)
+
+print("=" * 50)
+print("✅ Liquidity Excel Saved : pair_signals_liquid.xlsx")
+print("=" * 50)
