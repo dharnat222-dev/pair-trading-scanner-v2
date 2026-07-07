@@ -1,4 +1,4 @@
-from angel_api import login
+from login import *
 
 print("===================================")
 print("PAIR TRADING SCANNER V2")
