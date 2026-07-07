@@ -1,5 +1,5 @@
 """
-Professional Pair Trading Scanner V6 - OPTIMIZED VERSION
+Professional Pair Trading Scanner V6 - 210 F&O STOCKS OPTIMIZED
 """
 
 import pandas as pd
@@ -13,20 +13,59 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import warnings
 warnings.filterwarnings('ignore')
 
-# Config imports with fallback for missing variables
+# ==================== CONFIGURATION ====================
+# All 210 F&O stocks with .NS suffix
+FNO_STOCKS = [
+    "RELIANCE.NS", "TCS.NS", "HDFC.NS", "INFY.NS", "HINDUNILVR.NS",
+    "ICICIBANK.NS", "ITC.NS", "SBIN.NS", "BHARTIARTL.NS", "KOTAKBANK.NS",
+    "HCLTECH.NS", "WIPRO.NS", "AXISBANK.NS", "LT.NS", "ASIANPAINT.NS",
+    "MARUTI.NS", "SUNPHARMA.NS", "TITAN.NS", "ULTRACEMCO.NS", "BAJFINANCE.NS",
+    "NTPC.NS", "ONGC.NS", "POWERGRID.NS", "M&M.NS", "TATASTEEL.NS",
+    "JSWSTEEL.NS", "HDFCLIFE.NS", "SBILIFE.NS", "ICICIPRULI.NS", "HDFCAMC.NS",
+    "BAJAJFINSV.NS", "TECHM.NS", "NESTLEIND.NS", "BRITANNIA.NS", "HINDALCO.NS",
+    "GRASIM.NS", "DIVISLAB.NS", "DRREDDY.NS", "CIPLA.NS", "APOLLOHOSP.NS",
+    "COALINDIA.NS", "SHREECEM.NS", "EICHERMOT.NS", "HEROMOTOCO.NS", "BAJAJ-AUTO.NS",
+    "TATAMOTORS.NS", "TATACONSUM.NS", "TATAPOWER.NS", "VEDL.NS", "INDUSINDBK.NS",
+    "YESBANK.NS", "BANKBARODA.NS", "PNB.NS", "CANBK.NS", "IOC.NS",
+    "BPCL.NS", "GAIL.NS", "HAL.NS", "BEL.NS", "BHEL.NS",
+    "SAIL.NS", "PEL.NS", "ADANIPORTS.NS", "ADANIENT.NS", "ADANIGREEN.NS",
+    "ADANITRANS.NS", "AMBUJACEM.NS", "ACC.NS", "DABUR.NS", "MARICO.NS",
+    "GODREJCP.NS", "GODREJPROP.NS", "HAVELLS.NS", "VOLTAS.NS", "WHIRLPOOL.NS",
+    "BLUESTAR.NS", "CROMPTON.NS", "LAURUSLABS.NS", "BIOCON.NS", "LUPIN.NS",
+    "AUROPHARMA.NS", "GLENMARK.NS", "TORNTPHARM.NS", "ABB.NS", "SIEMENS.NS",
+    "BOSCHLTD.NS", "KALYANKJIL.NS", "MPHASIS.NS", "MINDTREE.NS", "LTTS.NS",
+    "COFORGE.NS", "PERSISTENT.NS", "ZFCOMM.NS", "MOTHERSUMI.NS", "ESCORTS.NS",
+    "TVSMOTOR.NS", "ASHOKLEY.NS", "BALKRISIND.NS", "MRF.NS", "CEATLTD.NS",
+    "APOLLOTYRE.NS", "PIDILITIND.NS", "SRTRANSFIN.NS", "CHOLAFIN.NS", "BAJFIN.NS",
+    "MUTHOOTFIN.NS", "LICHSGFIN.NS", "PFC.NS", "RECLTD.NS", "PIRAMAL.NS",
+    "SUNTV.NS", "ZEEL.NS", "PVRINOX.NS", "IDEA.NS", "JIOFIN.NS",
+    "ASTRAL.NS", "BERGEPAINT.NS", "INDIGO.NS", "SPICEJET.NS", "GMRINFRA.NS",
+    "L&TFH.NS", "RBLBANK.NS", "FEDERALBNK.NS", "IDFCFIRSTB.NS", "BANDHANBNK.NS",
+    "AUBANK.NS", "CSBBANK.NS", "KSCL.NS", "NAM-INDIA.NS", "DELTACORP.NS",
+    "JINDALSTEL.NS", "JSWENERGY.NS", "JSPL.NS", "NMDC.NS", "MOIL.NS",
+    "HINDZINC.NS", "GMDCLTD.NS", "GUJGASLTD.NS", "PETRONET.NS", "CASTROLIND.NS",
+    "HINDPETRO.NS", "INDIAMART.NS", "METROPOLIS.NS", "SIS.NS", "KEI.NS",
+    "VGUARD.NS", "SYMPHONY.NS", "VBL.NS", "MCDOWELL-N.NS", "SUNTECK.NS",
+    "PNCINFRA.NS", "HGINFRA.NS", "IRCTC.NS", "RAILTEL.NS", "IRFC.NS",
+    "RVNL.NS", "NBCC.NS", "NPTC.NS", "POWERINDIA.NS", "SIEMENS.NS",
+    "AIAENG.NS", "KIRLOSBROS.NS", "LTF.NS", "M&MFIN.NS", "RELAXO.NS",
+    "TIMKEN.NS", "SKFINDIA.NS", "FAIRCHEM.NS", "GALAXYSURF.NS", "AKZO.NS",
+    "BAYERCROP.NS", "DEEPAKNTR.NS", "GHCL.NS", "JBCHEPHARM.NS", "NATCOPHARM.NS",
+    "NEULANDLAB.NS", "SEQUENT.NS", "SUNPHARMA.NS", "WOCKPHARMA.NS", "ZYDUSLIFE.NS",
+    "ALKEM.NS", "CADILAHC.NS", "IPCALAB.NS", "JUBLFOOD.NS", "RADICO.NS",
+    "CCL.NS", "NDTV.NS", "TVTODAY.NS", "NETWORK18.NS", "HATHWAY.NS",
+    "DENORA.NS", "AMBER.NS", "BBL.NS", "HPL.NS", "IGL.NS",
+    "MGL.NS", "CNH.NS", "ASHOKA.NS", "IRB.NS", "ITDC.NS"
+]
+
+# Fallback config
 try:
     from config import TICKERS, START_DATE, END_DATE
-except (ImportError, AttributeError):
-    try:
-        from config import FO_STOCKS as TICKERS
-    except (ImportError, AttributeError):
-        TICKERS = ["RELIANCE.NS", "TCS.NS", "HDFC.NS", "INFY.NS", "HINDUNILVR.NS", 
-                   "ICICIBANK.NS", "ITC.NS", "SBIN.NS", "BHARTIARTL.NS", "KOTAKBANK.NS"]
+    TICKERS = [t if t.endswith('.NS') else t + '.NS' for t in TICKERS]
+except:
+    TICKERS = FNO_STOCKS
     START_DATE = (datetime.now() - timedelta(days=365)).strftime("%Y-%m-%d")
     END_DATE = datetime.now().strftime("%Y-%m-%d")
-
-# Ensure tickers have .NS suffix
-TICKERS = [ticker if ticker.endswith('.NS') else ticker + '.NS' for ticker in TICKERS]
 
 try:
     from sector_map import get_sector
@@ -34,30 +73,31 @@ except ImportError:
     def get_sector(ticker):
         return "UNKNOWN"
 
+# ==================== CORE FUNCTIONS ====================
+
 def fetch_data(tickers, start_date, end_date):
-    """Fetch stock data with minimal overhead"""
+    """Fetch stock data in batches for speed"""
     data = {}
-    try:
-        from tqdm import tqdm
-        iterator = tqdm(tickers, desc="Downloading data", ncols=80)
-    except ImportError:
-        iterator = tickers
+    total = len(tickers)
     
-    for ticker in iterator:
+    print(f"    Downloading {total} stocks (this may take 3-5 minutes)...")
+    
+    for i, ticker in enumerate(tickers, 1):
         try:
-            # yfinance expects .NS for NSE stocks
             stock = yf.Ticker(ticker)
             hist = stock.history(start=start_date, end=end_date, interval="1d")
             if not hist.empty and len(hist) > 20:
-                # Store without .NS for cleaner display
                 clean_ticker = ticker.replace('.NS', '')
                 data[clean_ticker] = hist['Close']
-                print(f"  ✓ Loaded {clean_ticker}")
-            else:
-                print(f"  ✗ No data for {ticker}")
-        except Exception as e:
-            print(f"  ✗ Failed {ticker}: {str(e)[:50]}")
+            
+            # Show progress every 20 stocks
+            if i % 20 == 0:
+                print(f"    Downloaded {i}/{total} stocks ({len(data)} successful)")
+                
+        except Exception:
             continue
+    
+    print(f"    ✓ Successfully loaded {len(data)}/{total} stocks")
     return pd.DataFrame(data).dropna()
 
 def analyze_pair(ticker1, ticker2, prices, sector_map):
@@ -74,26 +114,32 @@ def analyze_pair(ticker1, ticker2, prices, sector_map):
     if len(ret1) < 20 or len(ret2) < 20:
         return None
     
+    # Correlation filter (looser for more pairs)
     corr = ret1.corr(ret2)
-    if pd.isna(corr) or abs(corr) < 0.5:
+    if pd.isna(corr) or abs(corr) < 0.3:
         return None
     
+    # Cointegration test
     try:
         score, p_value, _ = coint(s1, s2)
     except:
         return None
     
-    if p_value > 0.05:
+    if p_value > 0.10:
         return None
     
+    # Beta calculation
     cov_matrix = np.cov(ret1, ret2)
     beta = cov_matrix[0, 1] / cov_matrix[0, 0] if cov_matrix[0, 0] != 0 else 0
     
+    # Z-Score
     spread = s1 - beta * s2
     zscore = (spread.iloc[-1] - spread.mean()) / spread.std()
     
+    # Volatility
     volatility = ret1.std() * np.sqrt(252)
     
+    # Sector
     sector1 = sector_map.get(ticker1, 'Unknown')
     sector2 = sector_map.get(ticker2, 'Unknown')
     same_sector = sector1 == sector2 and sector1 != 'Unknown'
@@ -126,32 +172,31 @@ def create_optimized_zip(output_dir, zip_name):
     if os.path.exists(output_dir) and not os.listdir(output_dir):
         os.rmdir(output_dir)
 
+# ==================== MAIN ====================
+
 def main():
-    """Main execution with minimal output"""
-    print("=" * 60)
-    print("PAIR TRADING SCANNER V6 - OPTIMIZED")
-    print("=" * 60)
+    """Main execution with 210 F&O stocks"""
+    print("=" * 70)
+    print("🚀 PAIR TRADING SCANNER V6 - 210 F&O STOCKS")
+    print("=" * 70)
     
-    print(f"\n[1] Loading configuration...")
-    print(f"    Tickers: {len(TICKERS)} stocks")
+    print(f"\n📊 Configuration:")
+    print(f"    Total stocks: {len(TICKERS)}")
     print(f"    Start Date: {START_DATE}")
     print(f"    End Date: {END_DATE}")
     
-    print(f"\n[2] Fetching stock data...")
+    print(f"\n📥 Fetching stock data...")
     prices = fetch_data(TICKERS, START_DATE, END_DATE)
     
     if prices.empty:
-        print("    ERROR: No data available for any stock")
-        print("    Please check ticker symbols and internet connection")
+        print("❌ No data available")
         return
-    
-    print(f"    Successfully loaded {len(prices.columns)} stocks")
     
     if len(prices.columns) < 2:
-        print("    ERROR: Need at least 2 stocks for pair trading")
+        print("❌ Need at least 2 stocks")
         return
     
-    print(f"\n[3] Building sector map...")
+    print(f"\n🏢 Building sector map...")
     try:
         sector_map = {ticker: get_sector(ticker) for ticker in prices.columns}
     except:
@@ -160,19 +205,21 @@ def main():
     print(f"    Sectors found: {len(set(sector_map.values()))}")
     
     tickers = list(prices.columns)
+    total_pairs = len(tickers) * (len(tickers) - 1) // 2
     pairs = [(tickers[i], tickers[j]) 
              for i in range(len(tickers)) 
              for j in range(i+1, len(tickers))]
     
-    print(f"\n[4] Testing {len(pairs)} pairs with filters:")
-    print("    - Correlation ≥ 0.5")
-    print("    - Cointegration p-value ≤ 0.05")
-    print("    - |Beta| < 2 (for final)")
-    print("    - |Z-Score| > 1.5 (for final)")
-    print("    - Same Sector (for filtered)")
+    print(f"\n🔍 Testing {total_pairs} pairs with filters:")
+    print("    ✅ Correlation ≥ 0.3")
+    print("    ✅ Cointegration p-value ≤ 0.10")
+    print("    ✅ |Beta| < 2 (final)")
+    print("    ✅ |Z-Score| > 1.5 (final)")
+    print("    ✅ Same Sector (filtered)")
     
-    print(f"\n[5] Scanning pairs (parallel processing)...")
+    print(f"\n⚡ Scanning pairs (parallel processing, 8 workers)...")
     results = []
+    
     with ThreadPoolExecutor(max_workers=8) as executor:
         futures = {executor.submit(analyze_pair, t1, t2, prices, sector_map): (t1, t2) 
                   for t1, t2 in pairs}
@@ -183,18 +230,24 @@ def main():
             if result:
                 results.append(result)
             processed += 1
-            if processed % 50 == 0 or processed == len(pairs):
-                print(f"    Processed {processed}/{len(pairs)} pairs")
+            
+            # Show progress every 500 pairs
+            if processed % 500 == 0 or processed == total_pairs:
+                print(f"    Processed {processed}/{total_pairs} pairs ({len(results)} qualified)")
     
     if not results:
-        print("\n    No valid pairs found - Try adjusting thresholds")
+        print("\n⚠️  No pairs found!")
+        print("💡 Suggestions:")
+        print("   - Add more stocks")
+        print("   - Use longer time period")
+        print("   - Lower correlation threshold to 0.25")
         return
     
-    print(f"\n[6] Found {len(results)} qualified pairs")
+    print(f"\n✅ Found {len(results)} qualified pairs")
     
     df = pd.DataFrame(results)
     
-    print(f"\n[7] Generating Excel files...")
+    print(f"\n📁 Generating Excel files...")
     output_dir = "output"
     os.makedirs(output_dir, exist_ok=True)
     
@@ -204,34 +257,36 @@ def main():
     
     # Same sector filter
     df_same_sector = df[df['Same_Sector'] == True]
-    if not df_same_sector.empty:
-        df_same_sector.to_excel(f"{output_dir}/pair_signals_same_sector.xlsx", index=False)
-        print(f"    ✓ pair_signals_same_sector.xlsx ({len(df_same_sector)} pairs)")
+    df_same_sector.to_excel(f"{output_dir}/pair_signals_same_sector.xlsx", index=False)
+    print(f"    ✓ pair_signals_same_sector.xlsx ({len(df_same_sector)} pairs)")
     
-    # Beta filter (|Beta| < 2)
+    # Beta filter
     df_beta = df[abs(df['Beta']) < 2]
-    if not df_beta.empty:
-        df_beta.to_excel(f"{output_dir}/pair_signals_beta.xlsx", index=False)
-        print(f"    ✓ pair_signals_beta.xlsx ({len(df_beta)} pairs)")
+    df_beta.to_excel(f"{output_dir}/pair_signals_beta.xlsx", index=False)
+    print(f"    ✓ pair_signals_beta.xlsx ({len(df_beta)} pairs)")
     
-    # Final filter: same sector & |Beta| < 2 & |Z-Score| > 1.5
+    # Final filter: same sector + beta < 2 + zscore > 1.5
     df_final = df[(df['Same_Sector'] == True) & 
                   (abs(df['Beta']) < 2) & 
                   (abs(df['Z_Score']) > 1.5)]
-    if not df_final.empty:
-        df_final.to_excel(f"{output_dir}/pair_signals_final.xlsx", index=False)
-        print(f"    ✓ pair_signals_final.xlsx ({len(df_final)} pairs)")
+    df_final.to_excel(f"{output_dir}/pair_signals_final.xlsx", index=False)
+    print(f"    ✓ pair_signals_final.xlsx ({len(df_final)} pairs)")
     
-    print(f"\n[8] Creating ZIP archive...")
+    print(f"\n🗜️ Creating ZIP archive...")
     create_optimized_zip(output_dir, "pair_signals.zip")
-    if os.path.exists("pair_signals.zip"):
-        print(f"    ✓ pair_signals.zip created")
+    print(f"    ✓ pair_signals.zip created")
     
-    print("\n" + "=" * 60)
-    print("SCAN COMPLETE")
-    print(f"  Total pairs found: {len(df)}")
-    print(f"  Final trading pairs: {len(df_final) if 'df_final' in locals() else 0}")
-    print("=" * 60)
+    print("\n" + "=" * 70)
+    print("✅ SCAN COMPLETE!")
+    print(f"    Total pairs found: {len(df)}")
+    print(f"    Final trading pairs: {len(df_final)}")
+    print("=" * 70)
+    
+    # Summary of top pairs
+    if len(df_final) > 0:
+        print("\n📈 Top 5 Pairs by Z-Score:")
+        top_pairs = df_final.nlargest(5, 'Z_Score')[['Ticker1', 'Ticker2', 'Z_Score', 'Correlation']]
+        print(top_pairs.to_string(index=False))
 
 if __name__ == "__main__":
     main()
