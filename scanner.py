@@ -13,8 +13,22 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import warnings
 warnings.filterwarnings('ignore')
 
-from config import TICKERS, START_DATE, END_DATE
-from sector_map import get_sector
+# Config imports with fallback for missing variables
+try:
+    from config import TICKERS, START_DATE, END_DATE
+except (ImportError, AttributeError):
+    try:
+        from config import FO_STOCKS as TICKERS
+    except (ImportError, AttributeError):
+        TICKERS = ["RELIANCE", "TCS", "HDFC", "INFY", "HINDUNILVR", "ICICIBANK", "ITC", "SBIN", "BHARTIARTL", "KOTAKBANK"]
+    START_DATE = (datetime.now() - timedelta(days=365)).strftime("%Y-%m-%d")
+    END_DATE = datetime.now().strftime("%Y-%m-%d")
+
+try:
+    from sector_map import get_sector
+except ImportError:
+    def get_sector(ticker):
+        return "UNKNOWN"
 
 def fetch_data(tickers, start_date, end_date):
     """Fetch stock data with minimal overhead"""
@@ -27,10 +41,11 @@ def fetch_data(tickers, start_date, end_date):
     
     for ticker in iterator:
         try:
-            stock = yf.Ticker(ticker)
+            ticker_clean = ticker.replace(".NS", "").strip()
+            stock = yf.Ticker(ticker_clean)
             hist = stock.history(start=start_date, end=end_date, interval="1d")
             if not hist.empty and len(hist) > 20:
-                data[ticker] = hist['Close']
+                data[ticker_clean] = hist['Close']
         except Exception:
             continue
     return pd.DataFrame(data).dropna()
@@ -100,65 +115,104 @@ def create_optimized_zip(output_dir, zip_name):
 
 def main():
     """Main execution with minimal output"""
-    from config import TICKERS, START_DATE, END_DATE
-    from sector_map import get_sector
+    print("=" * 60)
+    print("PAIR TRADING SCANNER V6 - OPTIMIZED")
+    print("=" * 60)
     
-    print("Loading stock data...")
+    print(f"\n[1] Loading configuration...")
+    print(f"    Tickers: {len(TICKERS)} stocks")
+    print(f"    Start Date: {START_DATE}")
+    print(f"    End Date: {END_DATE}")
+    
+    print(f"\n[2] Fetching stock data...")
     prices = fetch_data(TICKERS, START_DATE, END_DATE)
     
     if prices.empty:
-        print("No data available")
+        print("    ERROR: No data available")
         return
     
-    print(f"Analyzing {len(prices.columns)} stocks...")
+    print(f"    Successfully loaded {len(prices.columns)} stocks")
     
-    sector_map = {ticker: get_sector(ticker) for ticker in prices.columns}
+    print(f"\n[3] Building sector map...")
+    try:
+        sector_map = {ticker: get_sector(ticker) for ticker in prices.columns}
+    except:
+        sector_map = {ticker: "UNKNOWN" for ticker in prices.columns}
+    
+    print(f"    Sectors found: {len(set(sector_map.values()))}")
     
     tickers = list(prices.columns)
     pairs = [(tickers[i], tickers[j]) 
              for i in range(len(tickers)) 
              for j in range(i+1, len(tickers))]
     
-    print(f"Testing {len(pairs)} pairs...")
+    print(f"\n[4] Testing {len(pairs)} pairs with filters:")
+    print("    - Correlation ≥ 0.5")
+    print("    - Cointegration p-value ≤ 0.05")
+    print("    - |Beta| < 2 (for final)")
+    print("    - |Z-Score| > 1.5 (for final)")
+    print("    - Same Sector (for filtered)")
     
+    print(f"\n[5] Scanning pairs (parallel processing)...")
     results = []
     with ThreadPoolExecutor(max_workers=8) as executor:
         futures = {executor.submit(analyze_pair, t1, t2, prices, sector_map): (t1, t2) 
                   for t1, t2 in pairs}
         
-        for i, future in enumerate(as_completed(futures), 1):
+        processed = 0
+        for future in as_completed(futures):
             result = future.result()
             if result:
                 results.append(result)
-            if i % 100 == 0:
-                print(f"Processed {i}/{len(pairs)} pairs")
+            processed += 1
+            if processed % 100 == 0:
+                print(f"    Processed {processed}/{len(pairs)} pairs")
     
     if not results:
-        print("No valid pairs found")
+        print("\n    No valid pairs found - Try adjusting thresholds")
         return
+    
+    print(f"\n[6] Found {len(results)} qualified pairs")
     
     df = pd.DataFrame(results)
     
+    print(f"\n[7] Generating Excel files...")
     output_dir = "output"
     os.makedirs(output_dir, exist_ok=True)
     
+    # All qualified pairs
     df.to_excel(f"{output_dir}/pair_signals.xlsx", index=False)
+    print(f"    ✓ pair_signals.xlsx ({len(df)} pairs)")
     
+    # Same sector filter
     df_same_sector = df[df['Same_Sector'] == True]
-    df_same_sector.to_excel(f"{output_dir}/pair_signals_same_sector.xlsx", index=False)
+    if not df_same_sector.empty:
+        df_same_sector.to_excel(f"{output_dir}/pair_signals_same_sector.xlsx", index=False)
+        print(f"    ✓ pair_signals_same_sector.xlsx ({len(df_same_sector)} pairs)")
     
+    # Beta filter (|Beta| < 2)
     df_beta = df[abs(df['Beta']) < 2]
-    df_beta.to_excel(f"{output_dir}/pair_signals_beta.xlsx", index=False)
+    if not df_beta.empty:
+        df_beta.to_excel(f"{output_dir}/pair_signals_beta.xlsx", index=False)
+        print(f"    ✓ pair_signals_beta.xlsx ({len(df_beta)} pairs)")
     
+    # Final filter: same sector & |Beta| < 2 & |Z-Score| > 1.5
     df_final = df[(df['Same_Sector'] == True) & 
                   (abs(df['Beta']) < 2) & 
                   (abs(df['Z_Score']) > 1.5)]
-    df_final.to_excel(f"{output_dir}/pair_signals_final.xlsx", index=False)
+    if not df_final.empty:
+        df_final.to_excel(f"{output_dir}/pair_signals_final.xlsx", index=False)
+        print(f"    ✓ pair_signals_final.xlsx ({len(df_final)} pairs)")
     
-    print(f"Results saved: {len(df)} total, {len(df_final)} final pairs")
-    
+    print(f"\n[8] Creating ZIP archive...")
     create_optimized_zip(output_dir, "pair_signals.zip")
-    print("ZIP created: pair_signals.zip")
+    print(f"    ✓ pair_signals.zip created")
+    
+    print("\n" + "=" * 60)
+    print("SCAN COMPLETE")
+    print(f"  Total pairs found: {len(df)}")
+    print(f"  Final trading pairs: {len(df_final)}")
+    print("=" * 60)
 
 if __name__ == "__main__":
     main()
