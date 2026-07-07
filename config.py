@@ -33,7 +33,7 @@ MIN_DATA_POINTS = 200
 CORR_THRESHOLD = 0.70
 
 # Cointegration p-value threshold
-COINT_PVALUE_THRESHOLD = 0.05
+COINT_PVALUE_THRESHOLD = 0.10
 
 # Maximum annualized spread volatility
 VOL_THRESHOLD = 0.80
