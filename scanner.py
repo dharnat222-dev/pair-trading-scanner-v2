@@ -1,18 +1,25 @@
 from login import login
 from Fo_stocks import Fo_STOCKS
-
 import yfinance as yf
 import pandas as pd
+import numpy as np
+from statsmodels.tsa.stattools import coint
+from itertools import combinations
 
-print("==========================================")
-print("PAIR TRADING SCANNER V3")
-print("==========================================")
+print("="*50)
+print("🤖 PAIR TRADING SCANNER V3 (Cointegration + Z-Score)")
+print("="*50)
 
+# ============================
+# 1. ANGEL ONE LOGIN
+# ============================
 obj, jwt_token, refresh_token, feed_token = login()
+print("✅ Login Successful")
 
-print("Login Successful")
-print("Downloading 1 Year Data...")
-
+# ============================
+# 2. DOWNLOAD DATA
+# ============================
+print("📥 Downloading 1 Year Data...")
 data = yf.download(
     Fo_STOCKS,
     period="1y",
@@ -22,59 +29,87 @@ data = yf.download(
     group_by="ticker"
 )
 
+# Close Price DataFrame
 close = pd.DataFrame()
-
 for stock in Fo_STOCKS:
     try:
         close[stock] = data[stock]["Close"]
     except:
         pass
 
-print("==========================================")
-print("TOTAL STOCKS :", len(close.columns))
-print("==========================================")
+print(f"📊 Total Stocks: {len(close.columns)}")
 
-corr = close.corr()
+# ============================
+# 3. PAIR SCANNER
+# ============================
+print("🔍 Scanning pairs...")
+results = []
+total_pairs = 0
 
-pairs = []
+for s1, s2 in combinations(close.columns, 2):
+    total_pairs += 1
+    
+    # 3.1 Correlation
+    corr = close[s1].corr(close[s2])
+    if corr < 0.70:
+        continue
+    
+    # 3.2 Cointegration (p-value < 0.05)
+    try:
+        _, p_value, _ = coint(close[s1].dropna(), close[s2].dropna())
+        if p_value > 0.05:
+            continue
+    except:
+        continue
+    
+    # 3.3 Spread & Z-Score
+    spread = close[s1] / close[s2]
+    z_score = (spread.iloc[-1] - spread.mean()) / spread.std()
+    
+    # 3.4 Volatility (Annualized)
+    volatility = spread.pct_change().std() * np.sqrt(252)
+    if volatility > 0.50:
+        continue
+    
+    # 3.5 Signal
+    if z_score > 2:
+        signal = f"SELL {s1} | BUY {s2}"
+    elif z_score < -2:
+        signal = f"BUY {s1} | SELL {s2}"
+    else:
+        signal = "NO TRADE"
+    
+    results.append([
+        s1, s2,
+        round(corr, 4),
+        round(p_value, 4),
+        round(z_score, 2),
+        round(volatility, 2),
+        signal
+    ])
 
-for i in range(len(corr.columns)):
-    for j in range(i + 1, len(corr.columns)):
-        c = corr.iloc[i, j]
+# ============================
+# 4. RESULTS
+# ============================
+df = pd.DataFrame(results, columns=[
+    "Stock1", "Stock2", "Correlation", "P-Value", "Z-Score", "Volatility", "Signal"
+])
 
-        if c >= 0.70:
-            pairs.append([
-                corr.columns[i],
-                corr.columns[j],
-                round(c, 4)
-            ])
+# Sort by absolute Z-Score
+df = df.sort_values(by="Z-Score", key=lambda x: abs(x), ascending=False)
 
-pairs = sorted(pairs, key=lambda x: x[2], reverse=True)
+print("="*50)
+print("🏆 TOP 20 PAIRS (by Z-Score):")
+print("="*50)
+print(df.head(20))
 
-print("==========================================")
-print("HIGH CORRELATION PAIRS")
-print("==========================================")
+print("="*50)
+print(f"📊 TOTAL PAIRS SCANNED : {total_pairs}")
+print(f"✅ QUALIFIED PAIRS      : {len(df)}")
+print("="*50)
 
-for p in pairs[:50]:
-    print(p)
-
-print("==========================================")
-print("TOTAL PAIRS :", len(pairs))
-print("==========================================")
-
-# ==========================================
-# EXCEL FILE SAVE
-# ==========================================
-print("==========================================")
-print("SAVING EXCEL FILE...")
-print("==========================================")
-
-# DataFrame બનાવો
-df = pd.DataFrame(pairs, columns=["Stock1", "Stock2", "Correlation"])
-
-# Excel માં સેવ કરો
+# ============================
+# 5. SAVE EXCEL
+# ============================
 df.to_excel("pair_signals.xlsx", index=False)
-
-print(f"✅ Excel saved: pair_signals.xlsx")
-print(f"📊 કુલ {len(df)} પેર મળ્યા")
-print("==========================================")
+print("✅ Excel saved: pair_signals.xlsx")
