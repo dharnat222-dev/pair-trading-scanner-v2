@@ -184,3 +184,5 @@ SECTOR_MAP = {
     "YESBANK.NS": "BANK",
     "ZYDUSLIFE.NS": "PHARMA"
 }
+def get_sector_map():
+    return SECTOR_MAP
