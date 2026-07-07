@@ -458,7 +458,7 @@ def analyze_pair(ticker1, ticker2, close_prices, volume_data, sector_map):
     
     # Volatility filter
     annualized_vol = ret1.std() * np.sqrt(252)
-    if annualized_vol > 0.40:
+    if annualized_vol > 0.60:
         return None
     
     # Volume filter - use cached volume data
@@ -466,7 +466,7 @@ def analyze_pair(ticker1, ticker2, close_prices, volume_data, sector_map):
         vol1 = volume_data[ticker1].tail(20).mean()
         vol2 = volume_data[ticker2].tail(20).mean()
         
-        if vol1 < 500000 or vol2 < 500000:
+        if vol1 < 100000 or vol2 < 100000:
             return None
     except:
         return None
@@ -492,13 +492,13 @@ def analyze_pair(ticker1, ticker2, close_prices, volume_data, sector_map):
         adf_pvalue = adf_result[1]
         
         # Reject if ADF P-Value > 0.05
-        if adf_pvalue > 0.05:
+        if adf_pvalue > 0.10:
             return None
     except:
         adf_stat = -2.0
         adf_pvalue = 0.10
         # If ADF test fails, still proceed but log warning (skip if p > 0.05)
-        if adf_pvalue > 0.05:
+        if adf_pvalue > 0.10:
             return None
     
     # Calculate Entry and Target levels
@@ -633,8 +633,8 @@ def main():
                   (df['Volatility'] <= 0.40) &
                   (df['Avg_Volume_1'] >= 500000) &
                   (df['Avg_Volume_2'] >= 500000) &
-                  (df['ADF_PValue'] <= 0.05) &
-                  (abs(df['Rolling_Correlation']) >= 0.70)]
+                  (df['ADF_PValue'] <= 0.10) &
+                  (abs(df['Rolling_Correlation']) >= 0.60)]
     
     if not df_final.empty:
         # Calculate Mean Reversion Probability
