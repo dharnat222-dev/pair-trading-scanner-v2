@@ -272,3 +272,66 @@ liquid_pairs.to_excel(
 print("=" * 50)
 print("✅ Liquidity Excel Saved : pair_signals_liquid.xlsx")
 print("=" * 50)
+print("=" * 50)
+print("🏆 FINAL SCORE RANKING")
+print("=" * 50)
+
+score_df = liquid_pairs.copy()
+
+# Correlation Score
+score_df["CorrScore"] = score_df["Correlation"] * 40
+
+# Cointegration Score
+score_df["CoinScore"] = (1 - score_df["P-Value"]) * 20
+
+# Z-Score (2 ની નજીક હોય તો વધારે score)
+score_df["ZScoreScore"] = (4 - abs(score_df["Z-Score"])) * 10
+score_df["ZScoreScore"] = score_df["ZScoreScore"].clip(lower=0)
+
+# Beta (1 ની નજીક હોય તો વધારે score)
+score_df["BetaScore"] = (2 - abs(score_df["Beta"] - 1)) * 10
+score_df["BetaScore"] = score_df["BetaScore"].clip(lower=0)
+
+# Liquidity Score
+max_vol = score_df["AvgVolume"].max()
+score_df["LiquidityScore"] = (
+    score_df["AvgVolume"] / max_vol
+) * 20
+
+# Final Score
+score_df["FinalScore"] = (
+    score_df["CorrScore"] +
+    score_df["CoinScore"] +
+    score_df["ZScoreScore"] +
+    score_df["BetaScore"] +
+    score_df["LiquidityScore"]
+)
+
+score_df = score_df.sort_values(
+    "FinalScore",
+    ascending=False
+)
+
+print(score_df[
+    [
+        "Stock1",
+        "Stock2",
+        "FinalScore",
+        "Correlation",
+        "P-Value",
+        "Z-Score",
+        "Beta",
+        "AvgVolume",
+        "Signal"
+    ]
+].head(10))
+
+score_df.to_excel(
+    "pair_signals_final.xlsx",
+    index=False
+)
+
+print("=" * 50)
+print("🏆 TOP 10 BEST PAIRS READY")
+print("✅ Excel Saved : pair_signals_final.xlsx")
+print("=" * 50)
