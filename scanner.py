@@ -113,3 +113,24 @@ print("="*50)
 # ============================
 df.to_excel("pair_signals.xlsx", index=False)
 print("✅ Excel saved: pair_signals.xlsx")
+print("=" * 50)
+print("📊 SECTOR SUMMARY")
+print("=" * 50)
+
+from sector_map import SECTOR_MAP
+
+sector_count = {}
+
+for _, row in df.iterrows():
+
+    s1 = row["Stock1"]
+    s2 = row["Stock2"]
+
+    sec = SECTOR_MAP.get(s1, "UNKNOWN")
+
+    sector_count[sec] = sector_count.get(sec, 0) + 1
+
+print(pd.DataFrame(
+    sector_count.items(),
+    columns=["Sector", "Pairs"]
+).sort_values("Pairs", ascending=False))
