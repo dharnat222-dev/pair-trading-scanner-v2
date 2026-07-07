@@ -2,28 +2,37 @@ name: Pair Trading Scanner V2
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '0 9 * * *'   # દરરોજ સવારે 9:00 AM
 
 jobs:
   scan:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+    - name: Checkout code
+      uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.11"
 
-      - name: Install requirements
-        run: |
-          pip install -r requirements.txt
+    - name: Install requirements
+      run: |
+        pip install -r requirements.txt
 
-      - name: Run scanner
-        env:
-          ANGEL_API_KEY: ${{ secrets.ANGEL_API_KEY }}
-          ANGEL_CLIENT_ID: ${{ secrets.ANGEL_CLIENT_ID }}
-          ANGEL_PIN: ${{ secrets.ANGEL_PIN }}
-          ANGEL_TOTP_SECRET: ${{ secrets.ANGEL_TOTP_SECRET }}
-        run: |
-          python scanner.py
+    - name: Run scanner
+      env:
+        ANGEL_API_KEY: ${{ secrets.ANGEL_API_KEY }}
+        ANGEL_CLIENT_ID: ${{ secrets.ANGEL_CLIENT_ID }}
+        ANGEL_PIN: ${{ secrets.ANGEL_PIN }}
+        ANGEL_TOTP_SECRET: ${{ secrets.ANGEL_TOTP_SECRET }}
+      run: |
+        python scanner.py
+
+    - name: Upload Excel
+      uses: actions/upload-artifact@v4
+      with:
+        name: pair_signals
+        path: pair_signals.xlsx
