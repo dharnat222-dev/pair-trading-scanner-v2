@@ -5,27 +5,13 @@ import yfinance as yf
 import pandas as pd
 
 print("================================")
-print("PAIR TRADING SCANNER V2")
+print("PAIR TRADING SCANNER V3")
 print("================================")
 
 obj, jwt_token, refresh_token, feed_token = login()
 
-print("================================")
-print("SCANNER STARTED")
-print("================================")
-
-print("JWT Token :", jwt_token)
-print("Feed Token :", feed_token)
-
-profile = obj.getProfile(refresh_token)
-
-print("================================")
-print("PROFILE")
-print(profile)
-print("================================")
-
+print("Login Successful")
 print("Downloading 1 Year Data...")
-print("================================")
 
 data = yf.download(
     FO_STOCKS,
@@ -36,12 +22,43 @@ data = yf.download(
     group_by="ticker"
 )
 
+close = pd.DataFrame()
+
+for stock in FO_STOCKS:
+    try:
+        close[stock] = data[stock]["Close"]
+    except:
+        pass
+
 print("================================")
-print("TOTAL STOCKS :", len(FO_STOCKS))
+print("TOTAL STOCKS :", len(close.columns))
 print("================================")
 
-print(data.tail())
+corr = close.corr()
+
+pairs = []
+
+for i in range(len(corr.columns)):
+    for j in range(i + 1, len(corr.columns)):
+
+        c = corr.iloc[i, j]
+
+        if c >= 0.70:
+            pairs.append([
+                corr.columns[i],
+                corr.columns[j],
+                round(c, 4)
+            ])
+
+pairs = sorted(pairs, key=lambda x: x[2], reverse=True)
 
 print("================================")
-print("DOWNLOAD COMPLETED")
+print("HIGH CORRELATION PAIRS")
+print("================================")
+
+for p in pairs[:50]:
+    print(p)
+
+print("================================")
+print("TOTAL PAIRS :", len(pairs))
 print("================================")
