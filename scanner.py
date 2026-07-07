@@ -134,3 +134,31 @@ print(pd.DataFrame(
     sector_count.items(),
     columns=["Sector", "Pairs"]
 ).sort_values("Pairs", ascending=False))
+print("=" * 50)
+print("✅ SAME SECTOR PAIRS")
+print("=" * 50)
+
+from sector_map import SECTOR_MAP
+
+same_sector = df[
+    df.apply(
+        lambda x: SECTOR_MAP.get(x["Stock1"]) == SECTOR_MAP.get(x["Stock2"]),
+        axis=1
+    )
+].copy()
+
+print(f"Before Filter : {len(df)}")
+print(f"After Filter  : {len(same_sector)}")
+
+print("=" * 50)
+print("TOP 20 SAME SECTOR PAIRS")
+print("=" * 50)
+
+print(same_sector.head(20))
+
+same_sector.to_excel(
+    "pair_signals_same_sector.xlsx",
+    index=False
+)
+
+print("✅ Excel Saved : pair_signals_same_sector.xlsx")
