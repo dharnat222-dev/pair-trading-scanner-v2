@@ -1,9 +1,11 @@
-print("===================================")
-print("PAIR TRADING SCANNER V2 STARTED")
-print("===================================")
-
-print("GitHub Action is working successfully!")
+from angel_api import login
 
 print("===================================")
-print("V2 READY")
+print("PAIR TRADING SCANNER V2")
+print("===================================")
+
+login()
+
+print("===================================")
+print("SCANNER STARTED")
 print("===================================")
