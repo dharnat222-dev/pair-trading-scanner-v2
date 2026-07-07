@@ -6,3 +6,4 @@ statsmodels
 requests
 openpyxl
 pyotp
+smartapi-python
