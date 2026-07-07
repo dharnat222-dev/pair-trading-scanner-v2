@@ -162,3 +162,54 @@ same_sector.to_excel(
 )
 
 print("✅ Excel Saved : pair_signals_same_sector.xlsx")
+print("=" * 50)
+print("📈 BETA (HEDGE RATIO)")
+print("=" * 50)
+
+beta_list = []
+
+for _, row in same_sector.iterrows():
+
+    s1 = row["Stock1"]
+    s2 = row["Stock2"]
+
+    try:
+        x = close[s2].dropna()
+        y = close[s1].dropna()
+
+        common = pd.concat([x, y], axis=1).dropna()
+
+        x = common.iloc[:, 0]
+        y = common.iloc[:, 1]
+
+        beta = np.polyfit(x, y, 1)[0]
+
+    except:
+        beta = np.nan
+
+    beta_list.append(beta)
+
+same_sector["Beta"] = beta_list
+
+print(
+    same_sector[
+        [
+            "Stock1",
+            "Stock2",
+            "Correlation",
+            "P-Value",
+            "Z-Score",
+            "Beta",
+            "Signal"
+        ]
+    ].head(20)
+)
+
+same_sector.to_excel(
+    "pair_signals_beta.xlsx",
+    index=False
+)
+
+print("=" * 50)
+print("✅ Beta Excel Saved : pair_signals_beta.xlsx")
+print("=" * 50)
