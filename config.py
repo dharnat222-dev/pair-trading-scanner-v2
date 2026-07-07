@@ -2,6 +2,7 @@
 """
 Configuration file for Professional Pair Trading Scanner V5.
 Centralized constants and settings for easy maintenance.
+Compatible with both scanner.py and existing login.py.
 """
 
 import os
@@ -50,11 +51,18 @@ ZSCORE_WEIGHT = 12
 VOLATILITY_WEIGHT = 8
 
 # ====================== ANGEL ONE / BROKER SETTINGS ======================
-# Angel One SmartAPI credentials (set via environment variables for security)
+# Primary variables (used by scanner.py)
 ANGEL_CLIENT_ID = os.getenv("ANGEL_CLIENT_ID", "")
 ANGEL_API_KEY = os.getenv("ANGEL_API_KEY", "")
 ANGEL_PASSWORD = os.getenv("ANGEL_PASSWORD", "")
 ANGEL_TOTP_SECRET = os.getenv("ANGEL_TOTP_SECRET", "")
+
+# Compatibility aliases for existing login.py
+# These map to the new environment variable backed values
+CLIENT_ID = ANGEL_CLIENT_ID
+API_KEY = ANGEL_API_KEY
+PIN = ANGEL_PASSWORD          # PIN is commonly used as password in Angel One login
+TOTP_SECRET = ANGEL_TOTP_SECRET
 
 # ====================== LOGGING & PERFORMANCE ======================
 LOG_LEVEL = "INFO"
@@ -80,6 +88,7 @@ def print_config_summary():
     print(f"Max Volatility     : {VOL_THRESHOLD}")
     print(f"Min Avg Volume     : {AVG_VOL_THRESHOLD}")
     print(f"Min Data Points    : {MIN_DATA_POINTS}")
+    print("Angel One Client ID: {'*' * len(CLIENT_ID) if CLIENT_ID else 'Not Set'}")
     print("=============================================")
 
 
