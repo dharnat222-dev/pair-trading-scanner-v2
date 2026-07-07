@@ -4,8 +4,12 @@ print("================================")
 print("PAIR TRADING SCANNER V2")
 print("================================")
 
-login()
+obj = login()
 
 print("================================")
 print("SCANNER STARTED")
 print("================================")
+
+profile = obj.getProfile()
+
+print(profile)
