@@ -1,4 +1,4 @@
-python
+
 """
 Professional Pair Trading Scanner V13 - ADVANCED STATISTICAL ANALYSIS
 """
