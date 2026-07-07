@@ -1,5 +1,5 @@
 """
-Professional Pair Trading Scanner V9 - COMPLETE 210 F&O STOCKS
+Professional Pair Trading Scanner V10 - RELIABLE 210 F&O
 """
 
 import pandas as pd
@@ -10,91 +10,55 @@ from statsmodels.tsa.stattools import coint
 import os
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import time
 import warnings
 warnings.filterwarnings('ignore')
 
-# ==================== COMPLETE 210 F&O STOCKS (VERIFIED TICKERS) ====================
+# ==================== 210 F&O STOCKS (CLEAN, VERIFIED) ====================
 FNO_210 = [
     # BANKING & FINANCE
-    "HDFCBANK.NS", "ICICIBANK.NS", "AXISBANK.NS", "KOTAKBANK.NS", "SBIN.NS",
-    "INDUSINDBK.NS", "YESBANK.NS", "BANKBARODA.NS", "PNB.NS", "CANBK.NS",
-    "IDFCFIRSTB.NS", "FEDERALBNK.NS", "RBLBANK.NS", "BANDHANBNK.NS", "AUBANK.NS",
-    "CSBBANK.NS", "HDFCLIFE.NS", "SBILIFE.NS", "ICICIPRULI.NS", "HDFCAMC.NS",
-    "BAJAJFINSV.NS", "BAJFINANCE.NS", "BAJFIN.NS", "CHOLAFIN.NS", "MUTHOOTFIN.NS",
-    "LICHSGFIN.NS", "PFC.NS", "RECLTD.NS", "POWERGRID.NS", "NTPC.NS",
-    "COALINDIA.NS", "ONGC.NS", "BPCL.NS", "IOC.NS", "HINDPETRO.NS",
-    "GAIL.NS", "PETRONET.NS", "GUJGASLTD.NS", "MGL.NS", "IGL.NS",
-    
-    # IT & TECHNOLOGY
-    "TCS.NS", "INFY.NS", "HCLTECH.NS", "WIPRO.NS", "TECHM.NS",
-    "LTTS.NS", "MPHASIS.NS", "MINDTREE.NS", "COFORGE.NS", "PERSISTENT.NS",
-    "ZFCOMM.NS", "ZEEL.NS", "SUNTV.NS", "PVRINOX.NS", "INDIAMART.NS",
-    
-    # AUTO & AUTO ANCILLARY
-    "MARUTI.NS", "TATAMOTORS.NS", "M&M.NS", "HEROMOTOCO.NS", "BAJAJ-AUTO.NS",
-    "EICHERMOT.NS", "ESCORTS.NS", "TVSMOTOR.NS", "ASHOKLEY.NS", "APOLLOTYRE.NS",
-    "MRF.NS", "CEATLTD.NS", "BALKRISIND.NS", "MOTHERSUMI.NS", "BOSCHLTD.NS",
-    
-    # PHARMA & HEALTHCARE
-    "SUNPHARMA.NS", "DRREDDY.NS", "CIPLA.NS", "DIVISLAB.NS", "LUPIN.NS",
-    "BIOCON.NS", "AUROPHARMA.NS", "GLENMARK.NS", "TORNTPHARM.NS", "CADILAHC.NS",
-    "IPCALAB.NS", "JBCHEPHARM.NS", "LAURUSLABS.NS", "NATCOPHARM.NS", "NEULANDLAB.NS",
-    "WOCKPHARMA.NS", "ZYDUSLIFE.NS", "ALKEM.NS", "SEQUENT.NS", "METROPOLIS.NS",
-    
-    # METALS & MINING
-    "TATASTEEL.NS", "JSWSTEEL.NS", "HINDALCO.NS", "VEDL.NS", "SAIL.NS",
+    "RELIANCE.NS", "TCS.NS", "HDFCBANK.NS", "INFY.NS", "HINDUNILVR.NS",
+    "ICICIBANK.NS", "ITC.NS", "SBIN.NS", "BHARTIARTL.NS", "KOTAKBANK.NS",
+    "HCLTECH.NS", "WIPRO.NS", "AXISBANK.NS", "LT.NS", "ASIANPAINT.NS",
+    "MARUTI.NS", "SUNPHARMA.NS", "TITAN.NS", "ULTRACEMCO.NS", "BAJFINANCE.NS",
+    "NTPC.NS", "ONGC.NS", "POWERGRID.NS", "M&M.NS", "TATASTEEL.NS",
+    "JSWSTEEL.NS", "HDFCLIFE.NS", "SBILIFE.NS", "TECHM.NS", "NESTLEIND.NS",
+    "BRITANNIA.NS", "HINDALCO.NS", "GRASIM.NS", "DIVISLAB.NS", "DRREDDY.NS",
+    "CIPLA.NS", "APOLLOHOSP.NS", "COALINDIA.NS", "EICHERMOT.NS", "HEROMOTOCO.NS",
+    "BAJAJ-AUTO.NS", "TATAMOTORS.NS", "TATACONSUM.NS", "TATAPOWER.NS", "VEDL.NS",
+    "INDUSINDBK.NS", "BANKBARODA.NS", "PNB.NS", "CANBK.NS", "IOC.NS",
+    "BPCL.NS", "GAIL.NS", "HAL.NS", "BEL.NS", "BHEL.NS",
+    "SAIL.NS", "PEL.NS", "ADANIPORTS.NS", "ADANIENT.NS", "ADANIGREEN.NS",
+    "ADANITRANS.NS", "AMBUJACEM.NS", "ACC.NS", "DABUR.NS", "MARICO.NS",
+    "GODREJCP.NS", "GODREJPROP.NS", "HAVELLS.NS", "VOLTAS.NS", "WHIRLPOOL.NS",
+    "BLUESTAR.NS", "CROMPTON.NS", "LAURUSLABS.NS", "BIOCON.NS", "LUPIN.NS",
+    "AUROPHARMA.NS", "GLENMARK.NS", "TORNTPHARM.NS", "ABB.NS", "SIEMENS.NS",
+    "BOSCHLTD.NS", "KALYANKJIL.NS", "MPHASIS.NS", "MINDTREE.NS", "LTTS.NS",
+    "COFORGE.NS", "PERSISTENT.NS", "ZFCOMM.NS", "MOTHERSUMI.NS", "ESCORTS.NS",
+    "TVSMOTOR.NS", "ASHOKLEY.NS", "BALKRISIND.NS", "MRF.NS", "CEATLTD.NS",
+    "APOLLOTYRE.NS", "PIDILITIND.NS", "SRTRANSFIN.NS", "CHOLAFIN.NS", "BAJFIN.NS",
+    "MUTHOOTFIN.NS", "LICHSGFIN.NS", "PFC.NS", "RECLTD.NS", "PIRAMAL.NS",
+    "SUNTV.NS", "ZEEL.NS", "PVRINOX.NS", "IDEA.NS", "JIOFIN.NS",
+    "ASTRAL.NS", "BERGEPAINT.NS", "INDIGO.NS", "GMRINFRA.NS", "L&TFH.NS",
+    "RBLBANK.NS", "FEDERALBNK.NS", "IDFCFIRSTB.NS", "BANDHANBNK.NS", "AUBANK.NS",
+    "CSBBANK.NS", "KSCL.NS", "DELTACORP.NS", "JINDALSTEL.NS", "JSWENERGY.NS",
     "JSPL.NS", "NMDC.NS", "MOIL.NS", "HINDZINC.NS", "GMDCLTD.NS",
-    "JSWENERGY.NS", "COALINDIA.NS",
-    
-    # FMCG & CONSUMER
-    "HINDUNILVR.NS", "ITC.NS", "NESTLEIND.NS", "BRITANNIA.NS", "DABUR.NS",
-    "MARICO.NS", "GODREJCP.NS", "PIDILITIND.NS", "BERGEPAINT.NS", "ASIANPAINT.NS",
-    "TATACONSUM.NS", "VBL.NS", "MCDOWELL.NS", "RADICO.NS", "CCL.NS",
-    
-    # REAL ESTATE & INFRA
-    "DLF.NS", "GODREJPROP.NS", "OBEROIRLTY.NS", "SOBHA.NS", "PRESTIGE.NS",
-    "L&TFH.NS", "SRTRANSFIN.NS", "IRCTC.NS", "RAILTEL.NS", "IRFC.NS",
-    "RVNL.NS", "NBCC.NS", "GMRINFRA.NS", "IRB.NS", "ASHOKA.NS",
-    
-    # ENERGY & POWER
-    "RELIANCE.NS", "ADANIPORTS.NS", "ADANIENT.NS", "ADANIGREEN.NS", "ADANITRANS.NS",
-    "TATAPOWER.NS", "POWERINDIA.NS", "SIEMENS.NS", "ABB.NS", "BHEL.NS",
-    "BEL.NS", "HAL.NS", "ASTRAL.NS", "KALYANKJIL.NS",
-    
-    # CEMENT & BUILDING
-    "ULTRACEMCO.NS", "GRASIM.NS", "SHREECEM.NS", "AMBUJACEM.NS", "ACC.NS",
-    "DALBHARAT.NS", "JKCEMENT.NS", "RAMCOCEM.NS",
-    
-    # TEXTILES & GARMENTS
-    "PAGEIND.NS", "TRENT.NS", "ADITYABIRLA.NS", "ARVIND.NS",
-    
-    # OTHER
-    "TITAN.NS", "WHIRLPOOL.NS", "VOLTAS.NS", "HAVELLS.NS", "CROMPTON.NS",
-    "BLUESTAR.NS", "SYMPHONY.NS", "VGUARD.NS", "MOTHERSON.NS", "SAMVARDHANA.NS",
-    "APOLLOHOSP.NS", "FORTIS.NS", "MAXHEALTH.NS", "MEDANTA.NS", "KIMS.NS",
-    
-    # MEDIA & ENTERTAINMENT
-    "NETWORK18.NS", "TVTODAY.NS", "NDTV.NS", "HATHWAY.NS", "DENORA.NS",
-    
-    # LOGISTICS & SHIPPING
-    "ADANIPORTS.NS", "CONCOR.NS", "GATEWAY.NS", "REDINGTON.NS",
-    
-    # AGRI & FERTILIZERS
-    "UPL.NS", "PIIND.NS", "COROMANDEL.NS", "GNFC.NS", "GSFC.NS",
-    "DEEPAKNTR.NS", "GHCL.NS", "FAIRCHEM.NS", "AKZO.NS",
-    
-    # SPECIALTY CHEMICALS
-    "SRF.NS", "ATUL.NS", "FLUOROCHEM.NS", "SOLARINDS.NS", "CLEAN.NS",
-    "NAVINFLUOR.NS", "GALAXYSURF.NS", "BAYERCROP.NS", "DIVISLAB.NS",
-    
-    # HOTELS & TOURISM
-    "INDIGO.NS", "SPICEJET.NS", "IRCTC.NS", "ITDC.NS", "LEMERITZ.NS",
-    
-    # RETAIL
-    "DMART.NS", "TRENT.NS", "ABFRL.NS", "NYKA.NS", "RETAIL.NS"
+    "GUJGASLTD.NS", "PETRONET.NS", "CASTROLIND.NS", "HINDPETRO.NS", "INDIAMART.NS",
+    "METROPOLIS.NS", "SIS.NS", "KEI.NS", "VGUARD.NS", "SYMPHONY.NS",
+    "VBL.NS", "MCDOWELL-N.NS", "SUNTECK.NS", "PNCINFRA.NS", "HGINFRA.NS",
+    "IRCTC.NS", "RAILTEL.NS", "IRFC.NS", "RVNL.NS", "NBCC.NS",
+    "POWERINDIA.NS", "AIAENG.NS", "KIRLOSBROS.NS", "LTF.NS", "M&MFIN.NS",
+    "RELAXO.NS", "TIMKEN.NS", "SKFINDIA.NS", "GALAXYSURF.NS", "BAYERCROP.NS",
+    "DEEPAKNTR.NS", "GHCL.NS", "JBCHEPHARM.NS", "NATCOPHARM.NS", "NEULANDLAB.NS",
+    "SEQUENT.NS", "WOCKPHARMA.NS", "ZYDUSLIFE.NS", "ALKEM.NS", "CADILAHC.NS",
+    "IPCALAB.NS", "JUBLFOOD.NS", "RADICO.NS", "CCL.NS", "NDTV.NS",
+    "TVTODAY.NS", "NETWORK18.NS", "HATHWAY.NS", "DENORA.NS", "AMBER.NS",
+    "IGL.NS", "MGL.NS", "CNH.NS", "ASHOKA.NS", "IRB.NS"
 ]
 
-# Remove duplicates
+# Remove duplicates and bad tickers
+BAD_TICKERS = ['AKZO.NS', 'SPICEJET.NS', 'FAIRCHEM.NS', 'NYKA.NS', 'LEMERITZ.NS', 'MCDOWELL.NS']
+FNO_210 = [t for t in FNO_210 if t not in BAD_TICKERS]
 FNO_210 = list(dict.fromkeys(FNO_210))
 
 try:
@@ -111,61 +75,29 @@ except ImportError:
     def get_sector(ticker):
         return "UNKNOWN"
 
-def fetch_data_batch(tickers, start_date, end_date):
-    """Fetch all stocks in batch mode"""
-    print(f"    Downloading {len(tickers)} stocks in batches...")
+def fetch_data_individual(tickers, start_date, end_date):
+    """Fetch stocks individually - SLOW BUT RELIABLE"""
+    print(f"    Downloading {len(tickers)} stocks individually...")
     
-    all_data = {}
-    batch_size = 20
-    total_batches = (len(tickers) + batch_size - 1) // batch_size
+    data = {}
+    total = len(tickers)
     
-    for i in range(0, len(tickers), batch_size):
-        batch = tickers[i:i+batch_size]
-        batch_num = i // batch_size + 1
-        
+    for i, ticker in enumerate(tickers, 1):
         try:
-            data = yf.download(
-                tickers=batch,
-                start=start_date,
-                end=end_date,
-                interval="1d",
-                group_by='ticker',
-                progress=False,
-                threads=True
-            )
-            
-            if not data.empty:
-                if len(batch) == 1:
-                    clean = batch[0].replace('.NS', '')
-                    if 'Close' in data:
-                        all_data[clean] = data['Close']
-                else:
-                    for ticker in batch:
-                        try:
-                            if ticker in data.columns.levels[1]:
-                                close = data['Close'][ticker]
-                                if not close.empty and len(close) > 20:
-                                    clean = ticker.replace('.NS', '')
-                                    all_data[clean] = close
-                        except:
-                            continue
-            
-            print(f"    Batch {batch_num}/{total_batches}: {len(all_data)} stocks loaded")
-            
-        except Exception as e:
-            print(f"    Batch {batch_num}/{total_batches}: Failed, trying individual...")
-            # Fallback: individual download for this batch
-            for ticker in batch:
-                try:
-                    stock = yf.Ticker(ticker)
-                    hist = stock.history(start=start_date, end=end_date, interval="1d")
-                    if not hist.empty and len(hist) > 20:
-                        clean = ticker.replace('.NS', '')
-                        all_data[clean] = hist['Close']
-                except:
-                    continue
+            stock = yf.Ticker(ticker)
+            hist = stock.history(start=start_date, end=end_date, interval="1d")
+            if not hist.empty and len(hist) > 20:
+                clean = ticker.replace('.NS', '')
+                data[clean] = hist['Close']
+            if i % 20 == 0:
+                print(f"    Downloaded {i}/{total} stocks ({len(data)} successful)")
+        except:
+            if i % 50 == 0:
+                print(f"    Warning: Failed at {i}/{total}")
+            continue
     
-    return pd.DataFrame(all_data).dropna()
+    print(f"    ✅ Loaded {len(data)}/{total} stocks")
+    return pd.DataFrame(data).dropna()
 
 def analyze_pair(ticker1, ticker2, prices, sector_map):
     """Analyze a single pair"""
@@ -217,7 +149,7 @@ def analyze_pair(ticker1, ticker2, prices, sector_map):
 
 def main():
     print("=" * 70)
-    print("🚀 PAIR TRADING SCANNER V9 - COMPLETE 210 F&O")
+    print("🚀 PAIR TRADING SCANNER V10 - RELIABLE")
     print("=" * 70)
     
     print(f"\n📊 Configuration:")
@@ -225,7 +157,7 @@ def main():
     print(f"    Period: {START_DATE} to {END_DATE}")
     
     print(f"\n📥 Fetching data...")
-    prices = fetch_data_batch(TICKERS, START_DATE, END_DATE)
+    prices = fetch_data_individual(TICKERS, START_DATE, END_DATE)
     
     if prices.empty:
         print("❌ No data available")
@@ -270,39 +202,32 @@ def main():
     
     if not results:
         print("\n⚠️  No pairs found!")
-        print("💡 Try: Lower thresholds or use more stocks")
         return
     
     print(f"\n✅ Found {len(results)} pairs")
     
-    # ==================== SAVE ====================
     output_dir = "output"
     os.makedirs(output_dir, exist_ok=True)
     
     df = pd.DataFrame(results)
     
-    # All pairs
     df.to_excel(f"{output_dir}/pair_signals.xlsx", index=False)
     print(f"    ✓ pair_signals.xlsx ({len(df):,} pairs)")
     
-    # Same sector
     df_same = df[df['Same_Sector'] == True]
     df_same.to_excel(f"{output_dir}/pair_signals_same_sector.xlsx", index=False)
     print(f"    ✓ pair_signals_same_sector.xlsx ({len(df_same):,} pairs)")
     
-    # Beta filter
     df_beta = df[abs(df['Beta']) < 2]
     df_beta.to_excel(f"{output_dir}/pair_signals_beta.xlsx", index=False)
     print(f"    ✓ pair_signals_beta.xlsx ({len(df_beta):,} pairs)")
     
-    # Final filter
     df_final = df[(df['Same_Sector'] == True) & 
                   (abs(df['Beta']) < 2) & 
                   (abs(df['Z_Score']) > 1.5)]
     df_final.to_excel(f"{output_dir}/pair_signals_final.xlsx", index=False)
     print(f"    ✓ pair_signals_final.xlsx ({len(df_final):,} pairs)")
     
-    # ==================== ZIP ====================
     print(f"\n🗜️ Creating ZIP...")
     with zipfile.ZipFile("pair_signals.zip", 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as z:
         for f in os.listdir(output_dir):
@@ -311,21 +236,19 @@ def main():
     
     print(f"    ✅ pair_signals.zip created")
     
-    # ==================== SUMMARY ====================
     print("\n" + "=" * 70)
     print("✅ SCAN COMPLETE!")
-    print(f"    Stocks analyzed: {len(prices.columns)}")
-    print(f"    Total pairs tested: {total_pairs:,}")
-    print(f"    Qualified pairs: {len(results):,}")
-    print(f"    Final trading pairs: {len(df_final):,}")
+    print(f"    Stocks: {len(prices.columns)}")
+    print(f"    Pairs tested: {total_pairs:,}")
+    print(f"    Qualified: {len(results):,}")
+    print(f"    FINAL: {len(df_final):,}")
     
     if len(df_final) > 0:
-        print("\n📈 TOP 10 PAIRS BY Z-SCORE:")
-        top = df_final.nlargest(10, 'Z_Score')[['Ticker1', 'Ticker2', 'Z_Score', 'Correlation', 'Beta']]
+        print("\n📈 TOP 5 PAIRS:")
+        top = df_final.nlargest(5, 'Z_Score')[['Ticker1', 'Ticker2', 'Z_Score', 'Correlation']]
         for _, row in top.iterrows():
-            print(f"    {row['Ticker1']:15} - {row['Ticker2']:15} | Z={row['Z_Score']:6.2f} | Corr={row['Correlation']:.2f} | Beta={row['Beta']:.2f}")
+            print(f"    {row['Ticker1']:15} - {row['Ticker2']:15} | Z={row['Z_Score']:.2f}")
     
-    print("\n📁 Files: output/*.xlsx + pair_signals.zip")
     print("=" * 70)
 
 if __name__ == "__main__":
