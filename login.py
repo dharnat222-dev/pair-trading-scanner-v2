@@ -1,34 +1,28 @@
-import os
+from SmartApi import SmartConnect
+import pyotp
 
-API_KEY = os.getenv("ANGEL_API_KEY")
-CLIENT_ID = os.getenv("ANGEL_CLIENT_ID")
-PIN = os.getenv("ANGEL_PIN")
-TOTP_SECRET = os.getenv("ANGEL_TOTP_SECRET")
+from config import API_KEY, CLIENT_ID, PIN, TOTP_SECRET
 
-print("================================")
-print("PAIR TRADING SCANNER V2")
-print("================================")
-print()
+def login():
+    print("==============================")
+    print("ANGEL ONE LOGIN")
+    print("==============================")
 
-print("ANGEL ONE LOGIN")
-print("----------------")
+    obj = SmartConnect(api_key=API_KEY)
 
-if API_KEY:
-    print("✓ API KEY Loaded")
-else:
-    print("✗ API KEY Missing")
+    totp = pyotp.TOTP(TOTP_SECRET).now()
 
-if CLIENT_ID:
-    print("✓ CLIENT ID Loaded")
-else:
-    print("✗ CLIENT ID Missing")
+    data = obj.generateSession(
+        CLIENT_ID,
+        PIN,
+        totp
+    )
 
-if PIN:
-    print("✓ PIN Loaded")
-else:
-    print("✗ PIN Missing")
+    if data["status"]:
+        print("✅ Login Successful")
+        return obj
 
-if TOTP_SECRET:
-    print("✓ TOTP Loaded")
-else:
-    print("✗ TOTP Missing")
+    else:
+        print("❌ Login Failed")
+        print(data)
+        return None
