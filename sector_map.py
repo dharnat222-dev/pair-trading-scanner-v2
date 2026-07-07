@@ -1,3 +1,10 @@
+# sector_map.py
+"""
+Sector Mapping for NSE F&O Stocks - Professional Pair Trading Scanner V5
+Only same-sector pairs are considered as per requirements.
+"""
+
+# Your existing SECTOR_MAP - kept 100% unchanged
 SECTOR_MAP = {
     "RELIANCE.NS": "OIL_GAS",
     "TCS.NS": "IT",
@@ -184,5 +191,30 @@ SECTOR_MAP = {
     "YESBANK.NS": "BANK",
     "ZYDUSLIFE.NS": "PHARMA"
 }
+
 def get_sector_map():
+    """
+    Returns the sector mapping dictionary.
+    Used by scanner.py for same-sector pair filtering.
+    """
     return SECTOR_MAP
+
+
+def get_sector(symbol):
+    """Helper function to get sector for a symbol (with or without .NS)"""
+    if not symbol.endswith(".NS"):
+        symbol = symbol + ".NS"
+    return SECTOR_MAP.get(symbol, "UNKNOWN")
+
+
+# Utility for summary
+if __name__ == "__main__":
+    sector_map = get_sector_map()
+    sectors = {}
+    for stock, sector in sector_map.items():
+        sectors[sector] = sectors.get(sector, 0) + 1
+    
+    print(f"Total stocks mapped: {len(sector_map)}")
+    print("Sector Distribution:")
+    for sector, count in sorted(sectors.items(), key=lambda x: x[1], reverse=True):
+        print(f"  {sector}: {count} stocks")
