@@ -1,3 +1,16 @@
+# ==================== CHECK SMARTAPI INSTALLATION ====================
+print("🔍 Checking SmartAPI installation...")
+try:
+    import SmartApi
+    print(f"✅ SmartApi version: {SmartApi.__version__ if hasattr(SmartApi, '__version__') else 'unknown'}")
+except ImportError:
+    print("❌ SmartApi not found")
+    try:
+        import smartapi
+        print("✅ smartapi found (legacy)")
+    except ImportError:
+        print("❌ smartapi not found either")
+
 """
 Pair Trading Entry-Exit System V3 - Excel Based + Angel One API Futures
 """
