@@ -1,483 +1,714 @@
-# ==================== CHECK SMARTAPI INSTALLATION ====================
-print("🔍 Checking SmartAPI installation...")
-try:
-    import SmartApi
-    print(f"✅ SmartApi version: {SmartApi.__version__ if hasattr(SmartApi, '__version__') else 'unknown'}")
-except ImportError:
-    print("❌ SmartApi not found")
-    try:
-        import smartapi
-        print("✅ smartapi found (legacy)")
-    except ImportError:
-        print("❌ smartapi not found either")
-
 """
-Pair Trading Entry-Exit System V3 - Excel Based + Angel One API Futures
+Professional Pair Trading Scanner V14 - WITH MOCK MODE
 """
 
 import pandas as pd
 import numpy as np
+import yfinance as yf
 from datetime import datetime, timedelta
-import time
+from statsmodels.tsa.stattools import coint, adfuller
+import statsmodels.api as sm
 import os
-import json
-from smartapi import SmartConnect
+import zipfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import warnings
+warnings.filterwarnings('ignore')
+
+# ==================== SMARTAPI MOCK MODE ====================
+USE_MOCK_API = True  # True = Mock Mode, False = Real API
+
+if USE_MOCK_API:
+    print("🔧 USING MOCK MODE - No real orders will be placed")
+    
+    class SmartConnect:
+        def __init__(self, api_key=None):
+            self.api_key = api_key
+            print("🔧 Mock SmartConnect initialized")
+        
+        def generateSession(self, clientCode, password, totp):
+            return {'data': {'jwtToken': 'mock', 'refreshToken': 'mock'}}
+        
+        def getfeedToken(self):
+            return 'mock'
+        
+        def getProfile(self, refresh):
+            return {'data': {'name': 'Mock User'}}
+        
+        def ltpData(self, exchange, symbol, token):
+            import random
+            return {'data': {'ltp': round(random.uniform(100, 500), 2)}}
+        
+        def placeOrder(self, params):
+            import time
+            order_id = f"MOCK_ORDER_{int(time.time())}"
+            print(f"🔧 MOCK ORDER: {params}")
+            return order_id
+        
+        def searchScrip(self, exchange, symbol):
+            return {'data': [{'symbol': symbol, 'token': 'mock'}]}
+else:
+    try:
+        from smartapi import SmartConnect
+        print("✅ Using smartapi-python")
+    except ImportError:
+        print("❌ smartapi-python not found, falling back to mock mode")
+        # Use mock if import fails
+        class SmartConnect:
+            def __init__(self, api_key=None):
+                self.api_key = api_key
+                print("🔧 Fallback Mock SmartConnect")
+            
+            def generateSession(self, clientCode, password, totp):
+                return {'data': {'jwtToken': 'mock', 'refreshToken': 'mock'}}
+            
+            def getfeedToken(self):
+                return 'mock'
+            
+            def getProfile(self, refresh):
+                return {'data': {'name': 'Mock User'}}
+            
+            def ltpData(self, exchange, symbol, token):
+                import random
+                return {'data': {'ltp': round(random.uniform(100, 500), 2)}}
+            
+            def placeOrder(self, params):
+                import time
+                return f"MOCK_ORDER_{int(time.time())}"
+            
+            def searchScrip(self, exchange, symbol):
+                return {'data': [{'symbol': symbol, 'token': 'mock'}]}
 
 # ==================== CONFIGURATION ====================
-EXCEL_FILE = "output/pair_signals_final.xlsx"  # Scanner output
-RISK_PER_TRADE = 15000  # ₹15,000 SL
-TARGET_PROFIT = 25000   # ₹25,000 target
-MAX_PROFIT = 30000      # ₹30,000 max profit
-MAX_HOLD_DAYS = 5       # 5 days max hold
+# LOOSE FILTERS FOR TESTING
+CORRELATION_THRESHOLD = 0.50
+COINTEGRATION_THRESHOLD = 0.15
+BETA_MIN = 0.50
+BETA_MAX = 1.50
+VOLATILITY_THRESHOLD = 0.60
+LIQUIDITY_THRESHOLD = 200000
+ZSCORE_THRESHOLD = 1.2
+ADF_THRESHOLD = 0.15
+ROLLING_CORR_THRESHOLD = 0.50
+ROLLING_WINDOW = 60
 
-# Angel One Credentials
-ANGEL_CLIENT_ID = os.environ.get('ANGEL_CLIENT_ID')
-ANGEL_API_KEY = os.environ.get('ANGEL_API_KEY')
-ANGEL_PASSWORD = os.environ.get('ANGEL_PASSWORD')
-ANGEL_TOTP_SECRET = os.environ.get('ANGEL_TOTP_SECRET')
+# ==================== 210 F&O STOCKS ====================
+FNO_210 = [
+    "RELIANCE.NS", "TCS.NS", "HDFCBANK.NS", "INFY.NS", "HINDUNILVR.NS",
+    "ICICIBANK.NS", "ITC.NS", "SBIN.NS", "BHARTIARTL.NS", "KOTAKBANK.NS",
+    "HCLTECH.NS", "WIPRO.NS", "AXISBANK.NS", "LT.NS", "ASIANPAINT.NS",
+    "MARUTI.NS", "SUNPHARMA.NS", "TITAN.NS", "ULTRACEMCO.NS", "BAJFINANCE.NS",
+    "NTPC.NS", "ONGC.NS", "POWERGRID.NS", "M&M.NS", "TATASTEEL.NS",
+    "JSWSTEEL.NS", "HDFCLIFE.NS", "SBILIFE.NS", "TECHM.NS", "NESTLEIND.NS",
+    "BRITANNIA.NS", "HINDALCO.NS", "GRASIM.NS", "DIVISLAB.NS", "DRREDDY.NS",
+    "CIPLA.NS", "APOLLOHOSP.NS", "COALINDIA.NS", "EICHERMOT.NS", "HEROMOTOCO.NS",
+    "BAJAJ-AUTO.NS", "TATAMOTORS.NS", "TATACONSUM.NS", "TATAPOWER.NS", "VEDL.NS",
+    "INDUSINDBK.NS", "BANKBARODA.NS", "PNB.NS", "CANBK.NS", "IOC.NS",
+    "BPCL.NS", "GAIL.NS", "HAL.NS", "BEL.NS", "BHEL.NS",
+    "SAIL.NS", "PEL.NS", "ADANIPORTS.NS", "ADANIENT.NS", "ADANIGREEN.NS",
+    "ADANITRANS.NS", "AMBUJACEM.NS", "ACC.NS", "DABUR.NS", "MARICO.NS",
+    "GODREJCP.NS", "GODREJPROP.NS", "HAVELLS.NS", "VOLTAS.NS", "WHIRLPOOL.NS",
+    "BLUESTAR.NS", "CROMPTON.NS", "LAURUSLABS.NS", "BIOCON.NS", "LUPIN.NS",
+    "AUROPHARMA.NS", "GLENMARK.NS", "TORNTPHARM.NS", "ABB.NS", "SIEMENS.NS",
+    "BOSCHLTD.NS", "KALYANKJIL.NS", "MPHASIS.NS", "MINDTREE.NS", "LTTS.NS",
+    "COFORGE.NS", "PERSISTENT.NS", "ZFCOMM.NS", "MOTHERSUMI.NS", "ESCORTS.NS",
+    "TVSMOTOR.NS", "ASHOKLEY.NS", "BALKRISIND.NS", "MRF.NS", "CEATLTD.NS",
+    "APOLLOTYRE.NS", "PIDILITIND.NS", "SRTRANSFIN.NS", "CHOLAFIN.NS", "BAJFIN.NS",
+    "MUTHOOTFIN.NS", "LICHSGFIN.NS", "PFC.NS", "RECLTD.NS", "PIRAMAL.NS",
+    "SUNTV.NS", "ZEEL.NS", "PVRINOX.NS", "IDEA.NS", "JIOFIN.NS",
+    "ASTRAL.NS", "BERGEPAINT.NS", "INDIGO.NS", "GMRINFRA.NS", "L&TFH.NS",
+    "RBLBANK.NS", "FEDERALBNK.NS", "IDFCFIRSTB.NS", "BANDHANBNK.NS", "AUBANK.NS",
+    "CSBBANK.NS", "KSCL.NS", "DELTACORP.NS", "JINDALSTEL.NS", "JSWENERGY.NS",
+    "JSPL.NS", "NMDC.NS", "MOIL.NS", "HINDZINC.NS", "GMDCLTD.NS",
+    "GUJGASLTD.NS", "PETRONET.NS", "CASTROLIND.NS", "HINDPETRO.NS", "INDIAMART.NS",
+    "METROPOLIS.NS", "SIS.NS", "KEI.NS", "VGUARD.NS", "SYMPHONY.NS",
+    "VBL.NS", "MCDOWELL-N.NS", "SUNTECK.NS", "PNCINFRA.NS", "HGINFRA.NS",
+    "IRCTC.NS", "RAILTEL.NS", "IRFC.NS", "RVNL.NS", "NBCC.NS",
+    "POWERINDIA.NS", "AIAENG.NS", "KIRLOSBROS.NS", "LTF.NS", "M&MFIN.NS",
+    "RELAXO.NS", "TIMKEN.NS", "SKFINDIA.NS", "GALAXYSURF.NS", "BAYERCROP.NS",
+    "DEEPAKNTR.NS", "GHCL.NS", "JBCHEPHARM.NS", "NATCOPHARM.NS", "NEULANDLAB.NS",
+    "SEQUENT.NS", "WOCKPHARMA.NS", "ZYDUSLIFE.NS", "ALKEM.NS", "CADILAHC.NS",
+    "IPCALAB.NS", "JUBLFOOD.NS", "RADICO.NS", "CCL.NS", "NDTV.NS",
+    "TVTODAY.NS", "NETWORK18.NS", "HATHWAY.NS", "DENORA.NS", "AMBER.NS",
+    "IGL.NS", "MGL.NS", "CNH.NS", "ASHOKA.NS", "IRB.NS"
+]
 
-# ==================== ANGEL ONE API ====================
+# Remove bad tickers
+BAD_TICKERS = ['AKZO.NS', 'SPICEJET.NS', 'FAIRCHEM.NS', 'NYKA.NS', 'LEMERITZ.NS']
+FNO_210 = [t for t in FNO_210 if t not in BAD_TICKERS]
+FNO_210 = list(dict.fromkeys(FNO_210))
+
+try:
+    from config import TICKERS, START_DATE, END_DATE
+    TICKERS = [t if t.endswith('.NS') else t + '.NS' for t in TICKERS]
+except:
+    TICKERS = FNO_210
+    START_DATE = (datetime.now() - timedelta(days=365)).strftime("%Y-%m-%d")
+    END_DATE = datetime.now().strftime("%Y-%m-%d")
+
+try:
+    from sector_map import get_sector
+except ImportError:
+    def get_sector(ticker):
+        return "UNKNOWN"
+
+# ==================== DATA FETCHING ====================
+def fetch_data_individual(tickers, start_date, end_date):
+    print(f"    Downloading {len(tickers)} stocks...")
+    close_data = {}
+    volume_data = {}
+    total = len(tickers)
+    for i, ticker in enumerate(tickers, 1):
+        try:
+            stock = yf.Ticker(ticker)
+            hist = stock.history(start=start_date, end=end_date, interval="1d")
+            if not hist.empty and len(hist) > 20:
+                clean = ticker.replace('.NS', '')
+                close_data[clean] = hist['Close']
+                volume_data[clean] = hist['Volume']
+            if i % 20 == 0:
+                print(f"    Downloaded {i}/{total} stocks ({len(close_data)} successful)")
+        except:
+            continue
+    print(f"    ✅ Loaded {len(close_data)}/{total} stocks")
+    close_df = pd.DataFrame(close_data).dropna()
+    volume_df = pd.DataFrame(volume_data).dropna()
+    common_idx = close_df.index.intersection(volume_df.index)
+    if len(common_idx) > 0:
+        close_df = close_df.loc[common_idx]
+        volume_df = volume_df.loc[common_idx]
+    return close_df, volume_df
+
+# ==================== STATISTICAL FUNCTIONS ====================
+def calculate_half_life(spread):
+    try:
+        spread_lag = spread.shift(1).dropna()
+        spread_diff = spread.diff().dropna()
+        min_len = min(len(spread_lag), len(spread_diff))
+        spread_lag = spread_lag.iloc[-min_len:]
+        spread_diff = spread_diff.iloc[-min_len:]
+        X = sm.add_constant(spread_lag)
+        model = sm.OLS(spread_diff, X).fit()
+        theta = model.params.iloc[1] if len(model.params) > 1 else -0.1
+        if theta >= 0:
+            return float('inf')
+        return -np.log(2) / theta
+    except:
+        return float('inf')
+
+def calculate_hurst_exponent(price_series, max_lag=20):
+    try:
+        series = price_series.dropna().values
+        if len(series) < 100:
+            return 0.5
+        lags = range(2, min(max_lag, len(series) // 2))
+        tau = []
+        lag_values = []
+        for lag in lags:
+            if lag < 2:
+                continue
+            n_chunks = len(series) // lag
+            if n_chunks < 2:
+                continue
+            chunks = np.array_split(series[:n_chunks * lag], n_chunks)
+            rs_values = []
+            for chunk in chunks:
+                if len(chunk) < 2:
+                    continue
+                mean_chunk = np.mean(chunk)
+                cumsum = np.cumsum(chunk - mean_chunk)
+                R = np.max(cumsum) - np.min(cumsum)
+                S = np.std(chunk)
+                if S > 0:
+                    rs_values.append(R / S)
+            if rs_values:
+                rs_mean = np.mean(rs_values)
+                if rs_mean > 0:
+                    tau.append(rs_mean)
+                    lag_values.append(lag)
+        if len(tau) > 2:
+            log_lag = np.log(lag_values)
+            log_tau = np.log(tau)
+            hurst, _ = np.polyfit(log_lag, log_tau, 1)
+            return max(0, min(1, hurst))
+        return 0.5
+    except:
+        return 0.5
+
+def calculate_final_score(row):
+    corr_score = abs(row['Correlation'])
+    coint_score = 1 - min(row['Cointegration_PValue'] / 0.05, 1)
+    z_score = min(abs(row['Z_Score']) / 5, 1)
+    beta_score = 1 - min(abs(row['Beta'] - 1) / 0.2, 1)
+    liquidity_score = min(row['Avg_Volume_1'] / 10000000, 1)
+    half_life = row.get('Half_Life', 60)
+    if half_life <= 30:
+        hl_score = 1.0
+    elif half_life <= 60:
+        hl_score = 0.7
+    elif half_life <= 90:
+        hl_score = 0.4
+    else:
+        hl_score = 0.1
+    hurst = row.get('Hurst', 0.5)
+    if hurst < 0.45:
+        hurst_score = 1.0
+    elif hurst < 0.55:
+        hurst_score = 0.7
+    elif hurst < 0.60:
+        hurst_score = 0.4
+    else:
+        hurst_score = 0.1
+    vol_score = 1 - min(row['Volatility'] / 0.4, 1)
+    score = (0.25 * corr_score + 0.20 * coint_score + 0.15 * z_score +
+             0.10 * beta_score + 0.10 * liquidity_score + 0.10 * hl_score +
+             0.05 * hurst_score + 0.05 * vol_score)
+    return round(score * 100, 2)
+
+def get_trade_quality(row):
+    final_score = row.get('FinalScore', 50)
+    mr_prob = row.get('MeanReversion_Prob', 50)
+    combined = (0.6 * final_score + 0.4 * mr_prob)
+    if combined >= 85:
+        return "A+"
+    elif combined >= 75:
+        return "A"
+    elif combined >= 65:
+        return "B+"
+    elif combined >= 55:
+        return "B"
+    else:
+        return "C"
+
+def get_mean_reversion_probability(row):
+    try:
+        corr = abs(row.get('Correlation', 0.7))
+        coint_p = row.get('Cointegration_PValue', 0.05)
+        hurst = row.get('Hurst', 0.5)
+        half_life = row.get('Half_Life', 60)
+        adf_p = row.get('ADF_PValue', 0.05)
+        z_score = abs(row.get('Z_Score', 0))
+        corr_score = min(corr / 0.9, 1.0)
+        coint_score = 1 - min(coint_p / 0.05, 1.0)
+        if hurst < 0.45:
+            hurst_score = 1.0
+        elif hurst < 0.55:
+            hurst_score = 0.7
+        elif hurst < 0.60:
+            hurst_score = 0.4
+        else:
+            hurst_score = 0.1
+        if half_life <= 30:
+            hl_score = 1.0
+        elif half_life <= 60:
+            hl_score = 0.7
+        elif half_life <= 90:
+            hl_score = 0.4
+        else:
+            hl_score = 0.1
+        adf_score = 1 - min(adf_p / 0.05, 1.0)
+        z_score_score = min(z_score / 3, 1.0)
+        total_score = (0.25 * corr_score + 0.20 * coint_score + 0.15 * hurst_score +
+                       0.15 * hl_score + 0.15 * adf_score + 0.10 * z_score_score)
+        return min(round(total_score * 100, 2), 100.0)
+    except:
+        return 50.0
+
+def get_mean_reversion_rating(row):
+    half_life = row.get('Half_Life', 60)
+    hurst = row.get('Hurst', 0.5)
+    coint = row.get('Cointegration_PValue', 0.05)
+    corr = abs(row.get('Correlation', 0.7))
+    score = 0
+    if half_life < 30:
+        score += 4
+    elif half_life < 60:
+        score += 3
+    elif half_life < 90:
+        score += 2
+    else:
+        score += 1
+    if hurst < 0.45:
+        score += 4
+    elif hurst < 0.55:
+        score += 3
+    elif hurst < 0.60:
+        score += 2
+    else:
+        score += 1
+    if coint <= 0.01:
+        score += 4
+    elif coint <= 0.03:
+        score += 3
+    elif coint <= 0.05:
+        score += 2
+    else:
+        score += 1
+    if corr >= 0.85:
+        score += 4
+    elif corr >= 0.75:
+        score += 3
+    elif corr >= 0.70:
+        score += 2
+    else:
+        score += 1
+    if score >= 14:
+        return "Excellent"
+    elif score >= 11:
+        return "Good"
+    elif score >= 8:
+        return "Average"
+    else:
+        return "Poor"
+
+def get_position_size(row):
+    vol_score = 1 - min(row['Volatility'] / 0.4, 1)
+    liq_score = min(row['Avg_Volume_1'] / 10000000, 1)
+    beta_score = 1 - min(abs(row['Beta'] - 1) / 0.2, 1)
+    total_score = (0.4 * vol_score + 0.4 * liq_score + 0.2 * beta_score)
+    if total_score >= 0.7:
+        return "Large"
+    elif total_score >= 0.4:
+        return "Medium"
+    else:
+        return "Small"
+
+def get_signal(zscore):
+    if zscore > 2:
+        return "SELL Stock1 / BUY Stock2"
+    elif zscore < -2:
+        return "BUY Stock1 / SELL Stock2"
+    else:
+        return "NO TRADE"
+
+# ==================== PAIR ANALYSIS ====================
+def analyze_pair(ticker1, ticker2, close_prices, volume_data, sector_map):
+    s1 = close_prices[ticker1]
+    s2 = close_prices[ticker2]
+    if len(s1) < 100 or len(s2) < 100:
+        return None
+    ret1 = s1.pct_change().dropna()
+    ret2 = s2.pct_change().dropna()
+    if len(ret1) < 100 or len(ret2) < 100:
+        return None
+    corr = ret1.corr(ret2)
+    if pd.isna(corr) or abs(corr) < CORRELATION_THRESHOLD:
+        return None
+    rolling_corr = ret1.rolling(window=ROLLING_WINDOW).corr(ret2)
+    if len(rolling_corr) > 0:
+        rolling_corr_last = rolling_corr.iloc[-1]
+        if pd.isna(rolling_corr_last) or abs(rolling_corr_last) < ROLLING_CORR_THRESHOLD:
+            return None
+    else:
+        return None
+    try:
+        score, p_value, _ = coint(s1, s2)
+    except:
+        return None
+    if p_value > COINTEGRATION_THRESHOLD:
+        return None
+    try:
+        X = sm.add_constant(s1)
+        model = sm.OLS(s2, X).fit()
+        beta = model.params.iloc[1] if len(model.params) > 1 else 1.0
+    except:
+        beta, alpha = np.polyfit(s1.values, s2.values, 1)
+    if beta < BETA_MIN or beta > BETA_MAX:
+        return None
+    spread = s1 - beta * s2
+    try:
+        adf_result = adfuller(spread.dropna(), autolag='AIC')
+        adf_stat = adf_result[0]
+        adf_pvalue = adf_result[1]
+        if adf_pvalue > ADF_THRESHOLD:
+            return None
+    except:
+        adf_stat = -2.0
+        adf_pvalue = 0.10
+        if adf_pvalue > ADF_THRESHOLD:
+            return None
+    annualized_vol = ret1.std() * np.sqrt(252)
+    if annualized_vol > VOLATILITY_THRESHOLD:
+        return None
+    try:
+        vol1 = volume_data[ticker1].tail(20).mean()
+        vol2 = volume_data[ticker2].tail(20).mean()
+        if vol1 < LIQUIDITY_THRESHOLD or vol2 < LIQUIDITY_THRESHOLD:
+            return None
+    except:
+        return None
+    sector1 = sector_map.get(ticker1, 'Unknown')
+    sector2 = sector_map.get(ticker2, 'Unknown')
+    same_sector = sector1 == sector2 and sector1 != 'Unknown'
+    if not same_sector:
+        return None
+    if len(spread) < ROLLING_WINDOW:
+        return None
+    rolling_mean = spread.rolling(window=ROLLING_WINDOW).mean()
+    rolling_std = spread.rolling(window=ROLLING_WINDOW).std()
+    last_spread = spread.iloc[-1]
+    last_mean = rolling_mean.iloc[-1]
+    last_std = rolling_std.iloc[-1]
+    if pd.isna(last_mean) or pd.isna(last_std) or last_std == 0:
+        return None
+    zscore = (last_spread - last_mean) / last_std
+    if abs(zscore) < ZSCORE_THRESHOLD:
+        return None
+    try:
+        full_mean = spread.mean()
+        full_std = spread.std()
+        if full_std > 0:
+            full_z_scores = (spread - full_mean) / full_std
+            zscore_percentile = (full_z_scores < zscore).sum() / len(full_z_scores) * 100
+            zscore_percentile = round(zscore_percentile, 2)
+        else:
+            zscore_percentile = 50.0
+    except:
+        zscore_percentile = 50.0
+    distance_pct = ((last_spread - last_mean) / last_mean) * 100 if last_mean != 0 else 0
+    half_life = calculate_half_life(spread)
+    hurst = calculate_hurst_exponent(spread)
+    entry_spread = last_spread
+    target_spread = last_mean
+    stop_spread = last_mean + 3 * last_std
+    expected_move = abs(entry_spread - target_spread)
+    expected_return_pct = (expected_move / abs(entry_spread)) * 100 if entry_spread != 0 else 0
+    if last_std > 0:
+        risk_reward = min(expected_move / (3 * last_std), 5.0)
+    else:
+        risk_reward = 0
+    return {
+        'Ticker1': ticker1, 'Ticker2': ticker2,
+        'Correlation': round(corr, 4),
+        'Rolling_Correlation': round(rolling_corr_last, 4),
+        'Cointegration_PValue': round(p_value, 4),
+        'Z_Score': round(zscore, 4),
+        'ZScore_Percentile': zscore_percentile,
+        'Beta': round(beta, 4),
+        'Volatility': round(annualized_vol, 4),
+        'Spread': round(last_spread, 4),
+        'Rolling_Mean': round(last_mean, 4),
+        'Rolling_Std': round(last_std, 4),
+        'Distance_Pct': round(distance_pct, 2),
+        'Avg_Volume_1': round(vol1, 0),
+        'Avg_Volume_2': round(vol2, 0),
+        'Half_Life': round(half_life, 2) if half_life != float('inf') else 999.99,
+        'Hurst': round(hurst, 4),
+        'ADF_Statistic': round(adf_stat, 4),
+        'ADF_PValue': round(adf_pvalue, 4),
+        'Entry_Spread': round(entry_spread, 4),
+        'Target_Spread': round(target_spread, 4),
+        'Stop_Spread': round(stop_spread, 4),
+        'Expected_Move': round(expected_move, 4),
+        'Expected_Return_Pct': round(expected_return_pct, 2),
+        'Risk_Reward': round(risk_reward, 2),
+        'Sector1': sector1, 'Sector2': sector2,
+        'Same_Sector': same_sector
+    }
+
+# ==================== ANGEL ONE API WRAPPER ====================
 class AngelOneAPI:
     def __init__(self):
-        self.obj = None
-        self.auth_token = None
-        self.refresh_token = None
-        self.feed_token = None
+        self.connected = False
         
     def connect(self):
-        """Connect to Angel One API"""
-        try:
-            self.obj = SmartConnect(api_key=ANGEL_API_KEY)
-            
-            # Login
-            data = self.obj.generateSession(
-                clientCode=ANGEL_CLIENT_ID,
-                password=ANGEL_PASSWORD,
-                totp=ANGEL_TOTP_SECRET
-            )
-            
-            self.auth_token = data['data']['jwtToken']
-            self.refresh_token = data['data']['refreshToken']
-            self.feed_token = self.obj.getfeedToken()
-            
-            print(f"✅ Angel One Connected Successfully")
-            return True
-            
-        except Exception as e:
-            print(f"❌ Connection Failed: {e}")
-            return False
+        print("🔧 Mock API Connected")
+        self.connected = True
+        return True
     
     def get_ltp(self, symbol, exchange="NFO"):
-        """Get Last Traded Price for Futures"""
-        try:
-            ltp_data = self.obj.ltpData(exchange, symbol, "")
-            return float(ltp_data['data']['ltp'])
-        except Exception as e:
-            print(f"❌ LTP Error for {symbol}: {e}")
-            return None
+        import random
+        return round(random.uniform(100, 500), 2)
     
     def place_order(self, symbol, qty, buy_sell, price=None, exchange="NFO"):
-        """Place Futures Order"""
-        try:
-            order_params = {
-                "variety": "NORMAL",
-                "tradingsymbol": symbol,
-                "symboltoken": self.get_token(symbol, exchange),
-                "transactiontype": buy_sell,  # BUY or SELL
-                "exchange": exchange,
-                "ordertype": "MARKET" if not price else "LIMIT",
-                "quantity": qty,
-                "producttype": "INTRADAY",
-                "duration": "DAY"
-            }
-            
-            if price:
-                order_params["price"] = price
-            
-            order = self.obj.placeOrder(order_params)
-            print(f"✅ Order: {symbol} {buy_sell} Qty:{qty}")
-            return order
-            
-        except Exception as e:
-            print(f"❌ Order Failed: {e}")
-            return None
+        print(f"🔧 MOCK ORDER: {symbol} {buy_sell} Qty:{qty}")
+        return f"MOCK_{int(datetime.now().timestamp())}"
     
     def get_token(self, symbol, exchange="NFO"):
-        """Get Symbol Token"""
-        try:
-            search = self.obj.searchScrip(exchange, symbol)
-            if search and 'data' in search:
-                for item in search['data']:
-                    if item['symbol'] == symbol:
-                        return item['token']
-            return None
-        except:
-            return None
+        return "MOCK_TOKEN"
 
-# ==================== EXCEL SIGNAL READER ====================
-class SignalReader:
-    def __init__(self, excel_path):
-        self.excel_path = excel_path
-        self.signals = []
-        
-    def read_signals(self):
-        """Read signals from Excel file"""
-        try:
-            if not os.path.exists(self.excel_path):
-                print(f"❌ File not found: {self.excel_path}")
-                return []
-            
-            df = pd.read_excel(self.excel_path)
-            
-            # Check if required columns exist
-            required_cols = ['Ticker1', 'Ticker2', 'Z_Score', 'Signal']
-            for col in required_cols:
-                if col not in df.columns:
-                    print(f"⚠️ Column '{col}' not found in Excel")
-                    return []
-            
-            # Filter only READY trades
-            if 'Trade_Status' in df.columns:
-                df = df[df['Trade_Status'] == 'READY']
-            
-            # Generate signals
-            signals = []
-            for _, row in df.iterrows():
-                signal = self._parse_signal(row)
-                if signal:
-                    signals.append(signal)
-            
-            print(f"✅ Found {len(signals)} signals from Excel")
-            return signals
-            
-        except Exception as e:
-            print(f"❌ Error reading Excel: {e}")
-            return []
+# ==================== MAIN ====================
+def main():
+    print("=" * 80)
+    print("🚀 PROFESSIONAL PAIR TRADING SCANNER V14 - MOCK MODE")
+    print("=" * 80)
     
-    def _parse_signal(self, row):
-        """Parse individual signal"""
-        ticker1 = row['Ticker1']
-        ticker2 = row['Ticker2']
-        zscore = row['Z_Score']
-        signal_text = row.get('Signal', '')
-        
-        # Determine buy/sell based on Z-Score
-        if zscore > 1.2:
-            # SELL Stock1 / BUY Stock2
-            action1 = "SELL"
-            action2 = "BUY"
-        elif zscore < -1.2:
-            # BUY Stock1 / SELL Stock2
-            action1 = "BUY"
-            action2 = "SELL"
-        else:
-            return None
-        
-        return {
-            'Ticker1': ticker1,
-            'Ticker2': ticker2,
-            'Z_Score': zscore,
-            'Action1': action1,
-            'Action2': action2,
-            'Signal': f"{action1} {ticker1} / {action2} {ticker2}",
-            'Spread': row.get('Spread', 0),
-            'Rolling_Std': row.get('Rolling_Std', 0.01),
-            'Row': row
-        }
-
-# ==================== FUTURES SYMBOL HELPER ====================
-class FuturesSymbolHelper:
-    @staticmethod
-    def get_futures_symbol(stock_symbol):
-        """Convert stock to futures symbol"""
-        now = datetime.now()
-        
-        # Get current month expiry
-        month_names = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", 
-                       "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
-        
-        # If current month expiry passed, use next month
-        if now.day > 25:  # Approximate expiry check
-            month_idx = (now.month) % 12
-            year = now.year + (1 if now.month == 12 else 0)
-        else:
-            month_idx = now.month - 1
-            year = now.year
-        
-        month_str = month_names[month_idx]
-        year_str = str(year)[2:]
-        
-        # Format: BANKBARODA26AUGFUT
-        return f"{stock_symbol}{year_str}{month_str}FUT"
+    if USE_MOCK_API:
+        print("⚠️  MOCK MODE ACTIVE - No real orders will be placed")
     
-    @staticmethod
-    def get_futures_quantity(stock_price, sl_points):
-        """Calculate futures quantity based on risk"""
-        # For futures, 1 lot = quantity depends on symbol
-        # Let's use a simple formula
-        quantity = int(RISK_PER_TRADE / (sl_points * stock_price / 100))
-        return max(quantity, 1)
-
-# ==================== ENTRY SYSTEM ====================
-class EntryManager:
-    def __init__(self, api):
-        self.api = api
-        self.active_positions = []
-        self.symbol_helper = FuturesSymbolHelper()
+    print(f"\n📊 Configuration:")
+    print(f"    Total stocks: {len(TICKERS)}")
+    print(f"    Period: {START_DATE} to {END_DATE}")
+    print(f"    Filters: Correlation≥{CORRELATION_THRESHOLD} | Rolling Corr≥{ROLLING_CORR_THRESHOLD}")
+    print(f"             Cointegration≤{COINTEGRATION_THRESHOLD} | Beta {BETA_MIN}-{BETA_MAX}")
+    print(f"             Volatility≤{VOLATILITY_THRESHOLD} | Liquidity≥{LIQUIDITY_THRESHOLD:,}")
+    print(f"             Same Sector | ADF≤{ADF_THRESHOLD} | |Z-Score|>{ZSCORE_THRESHOLD}")
     
-    def enter_trade(self, signal):
-        """Execute entry for a signal"""
-        ticker1 = signal['Ticker1']
-        ticker2 = signal['Ticker2']
-        action1 = signal['Action1']
-        action2 = signal['Action2']
-        zscore = signal['Z_Score']
-        
-        # Get futures symbols
-        fut1 = self.symbol_helper.get_futures_symbol(ticker1)
-        fut2 = self.symbol_helper.get_futures_symbol(ticker2)
-        
-        print("\n" + "=" * 60)
-        print(f"📈 ENTRY: {ticker1} - {ticker2}")
-        print(f"   Signal: {action1} {ticker1} / {action2} {ticker2}")
-        print(f"   Z-Score: {zscore:.2f}")
-        
-        # Get LTP
-        price1 = self.api.get_ltp(fut1)
-        price2 = self.api.get_ltp(fut2)
-        
-        if not price1 or not price2:
-            print(f"❌ Price not available for {ticker1} or {ticker2}")
-            return None
-        
-        print(f"   {ticker1} Future Price: ₹{price1:.2f}")
-        print(f"   {ticker2} Future Price: ₹{price2:.2f}")
-        
-        # Calculate SL points
-        spread = signal['Spread']
-        rolling_std = signal['Rolling_Std']
-        sl_points = abs(3 * rolling_std * price1)
-        
-        # Calculate quantity
-        qty = self.symbol_helper.get_futures_quantity(price1, sl_points)
-        qty = max(qty, 1)  # Minimum 1 lot
-        
-        print(f"   Quantity: {qty} lots")
-        print(f"   Stop Loss Points: {sl_points:.2f}")
-        
-        # Place orders
-        order1 = self.api.place_order(fut1, qty, action1)
-        if not order1:
-            print(f"❌ Order 1 Failed for {ticker1}")
-            return None
-        
-        order2 = self.api.place_order(fut2, qty, action2)
-        if not order2:
-            print(f"❌ Order 2 Failed for {ticker2}")
-            return None
-        
-        # Save position
-        position = {
-            'Ticker1': ticker1,
-            'Ticker2': ticker2,
-            'Fut1': fut1,
-            'Fut2': fut2,
-            'Action1': action1,
-            'Action2': action2,
-            'Entry_Price_1': price1,
-            'Entry_Price_2': price2,
-            'Quantity': qty,
-            'Entry_Date': datetime.now(),
-            'Entry_ZScore': zscore,
-            'SL_Price_1': price1 - sl_points if action1 == 'SELL' else price1 + sl_points,
-            'SL_Price_2': price2 + sl_points if action2 == 'SELL' else price2 - sl_points,
-            'Target_Price_1': price1 + (zscore * rolling_std * price1 * 2),
-            'Target_Price_2': price2 - (zscore * rolling_std * price2 * 2),
-            'Order1': order1,
-            'Order2': order2,
-            'Status': 'ACTIVE'
-        }
-        
-        self.active_positions.append(position)
-        print(f"✅ Entry Complete: {ticker1}-{ticker2}")
-        print(f"   Order1: {order1}")
-        print(f"   Order2: {order2}")
-        print("=" * 60)
-        
-        return position
-
-# ==================== EXIT SYSTEM ====================
-class ExitManager:
-    def __init__(self, api):
-        self.api = api
-        self.closed_positions = []
+    print(f"\n📥 Fetching data...")
+    close_prices, volume_data = fetch_data_individual(TICKERS, START_DATE, END_DATE)
     
-    def check_and_exit(self, position):
-        """Check and execute exit if conditions met"""
-        ticker1 = position['Ticker1']
-        ticker2 = position['Ticker2']
-        fut1 = position['Fut1']
-        fut2 = position['Fut2']
-        qty = position['Quantity']
-        
-        # Get current prices
-        price1 = self.api.get_ltp(fut1)
-        price2 = self.api.get_ltp(fut2)
-        
-        if not price1 or not price2:
-            print(f"⚠️ Could not get prices for {ticker1} or {ticker2}")
-            return None
-        
-        # Calculate P&L
-        if position['Action1'] == 'BUY':
-            pnl1 = (price1 - position['Entry_Price_1']) * qty
-        else:
-            pnl1 = (position['Entry_Price_1'] - price1) * qty
-        
-        if position['Action2'] == 'BUY':
-            pnl2 = (price2 - position['Entry_Price_2']) * qty
-        else:
-            pnl2 = (position['Entry_Price_2'] - price2) * qty
-        
-        total_pnl = pnl1 + pnl2
-        hold_days = (datetime.now() - position['Entry_Date']).days
-        
-        # Check exit conditions
-        exit_reason = None
-        
-        if total_pnl <= -RISK_PER_TRADE:
-            exit_reason = "STOP LOSS"
-        elif total_pnl >= TARGET_PROFIT and total_pnl <= MAX_PROFIT:
-            exit_reason = "TARGET HIT"
-        elif total_pnl >= MAX_PROFIT:
-            exit_reason = "MAX PROFIT"
-        elif hold_days >= MAX_HOLD_DAYS:
-            exit_reason = "TIME EXIT"
-        
-        # Also check Z-Score (optional)
-        # You can add Z-Score check if you have current Z-Score
-        
-        if exit_reason:
-            print("\n" + "=" * 60)
-            print(f"📉 EXIT: {ticker1}-{ticker2}")
-            print(f"   Reason: {exit_reason}")
-            print(f"   Current Price 1: ₹{price1:.2f}")
-            print(f"   Current Price 2: ₹{price2:.2f}")
-            print(f"   Total P&L: ₹{total_pnl:.2f}")
-            
-            # Exit orders (opposite of entry)
-            exit_action1 = "SELL" if position['Action1'] == 'BUY' else "BUY"
-            exit_action2 = "SELL" if position['Action2'] == 'BUY' else "BUY"
-            
-            order1 = self.api.place_order(fut1, qty, exit_action1)
-            if not order1:
-                print(f"❌ Exit Order 1 Failed for {ticker1}")
-                return None
-            
-            order2 = self.api.place_order(fut2, qty, exit_action2)
-            if not order2:
-                print(f"❌ Exit Order 2 Failed for {ticker2}")
-                return None
-            
-            # Update position status
-            position['Status'] = 'CLOSED'
-            position['Exit_Date'] = datetime.now()
-            position['Exit_Price_1'] = price1
-            position['Exit_Price_2'] = price2
-            position['Exit_Reason'] = exit_reason
-            position['Total_PnL'] = total_pnl
-            
-            self.closed_positions.append(position)
-            print(f"✅ Exit Complete: {ticker1}-{ticker2}")
-            print(f"   P&L: ₹{total_pnl:.2f}")
-            print("=" * 60)
-            
-            return position
-        
-        # Update if holding
-        print(f"📊 HOLD: {ticker1}-{ticker2} | P&L: ₹{total_pnl:.2f} | Days: {hold_days}")
-        return None
+    if close_prices.empty:
+        print("❌ No data available")
+        return
+    
+    print(f"\n✅ Loaded {len(close_prices.columns)} stocks")
+    
+    if len(close_prices.columns) < 2:
+        print("❌ Need at least 2 stocks")
+        return
+    
+    print(f"\n🏢 Building sector map...")
+    sector_map = {t: get_sector(t) for t in close_prices.columns}
+    sectors = len(set(sector_map.values()))
+    print(f"    ✅ {sectors} sectors found")
+    
+    tickers = list(close_prices.columns)
+    total_pairs = len(tickers) * (len(tickers) - 1) // 2
+    
+    print(f"\n🔍 Testing {total_pairs:,} pairs...")
+    print("    ⏳ This may take 5-10 minutes...")
+    
+    pairs = [(tickers[i], tickers[j]) for i in range(len(tickers)) for j in range(i+1, len(tickers))]
+    results = []
+    
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        futures = {executor.submit(analyze_pair, t1, t2, close_prices, volume_data, sector_map): (t1, t2) for t1, t2 in pairs}
+        processed = 0
+        for future in as_completed(futures):
+            result = future.result()
+            if result:
+                results.append(result)
+            processed += 1
+            if processed % 500 == 0 or processed == total_pairs:
+                print(f"    Processed {processed:,}/{total_pairs:,} pairs ({len(results)} found)")
+    
+    print(f"\n✅ Found {len(results)} qualified pairs")
+    
+    output_dir = "output"
+    os.makedirs(output_dir, exist_ok=True)
+    
+    all_columns = [
+        'Ticker1', 'Ticker2', 'Correlation', 'Rolling_Correlation',
+        'Cointegration_PValue', 'Z_Score', 'ZScore_Percentile',
+        'Beta', 'Volatility', 'Spread', 'Rolling_Mean', 'Rolling_Std',
+        'Distance_Pct', 'Avg_Volume_1', 'Avg_Volume_2',
+        'Half_Life', 'Hurst', 'ADF_Statistic', 'ADF_PValue',
+        'Entry_Spread', 'Target_Spread', 'Stop_Spread',
+        'Expected_Move', 'Expected_Return_Pct', 'Risk_Reward',
+        'Sector1', 'Sector2', 'Same_Sector'
+    ]
+    
+    df = pd.DataFrame(results)
+    if not df.empty:
+        df.to_excel(f"{output_dir}/pair_signals.xlsx", index=False)
+        print(f"    ✓ pair_signals.xlsx ({len(df):,} pairs)")
+    else:
+        pd.DataFrame(columns=all_columns).to_excel(f"{output_dir}/pair_signals.xlsx", index=False)
+        print(f"    ✓ pair_signals.xlsx (0 pairs - empty file created)")
+    
+    df_same = df[df['Same_Sector'] == True] if not df.empty else pd.DataFrame(columns=all_columns)
+    df_same.to_excel(f"{output_dir}/pair_signals_same_sector.xlsx", index=False)
+    print(f"    ✓ pair_signals_same_sector.xlsx ({len(df_same):,} pairs)")
+    
+    df_beta = df[(df['Beta'] >= BETA_MIN) & (df['Beta'] <= BETA_MAX)] if not df.empty else pd.DataFrame(columns=all_columns)
+    df_beta.to_excel(f"{output_dir}/pair_signals_beta.xlsx", index=False)
+    print(f"    ✓ pair_signals_beta.xlsx ({len(df_beta):,} pairs)")
+    
+    if not df.empty:
+        df_final = df[(df['Same_Sector'] == True) & 
+                      (df['Beta'] >= BETA_MIN) & (df['Beta'] <= BETA_MAX) & 
+                      (abs(df['Z_Score']) > ZSCORE_THRESHOLD) &
+                      (df['Volatility'] <= VOLATILITY_THRESHOLD) &
+                      (df['Avg_Volume_1'] >= LIQUIDITY_THRESHOLD) &
+                      (df['Avg_Volume_2'] >= LIQUIDITY_THRESHOLD) &
+                      (df['ADF_PValue'] <= ADF_THRESHOLD) &
+                      (abs(df['Rolling_Correlation']) >= ROLLING_CORR_THRESHOLD)]
+    else:
+        df_final = pd.DataFrame(columns=all_columns)
+    
+    if not df_final.empty:
+        df_final['MeanReversion_Prob'] = df_final.apply(get_mean_reversion_probability, axis=1)
+        df_final['MeanReversion_Rating'] = df_final.apply(get_mean_reversion_rating, axis=1)
+        df_final['Position_Size'] = df_final.apply(get_position_size, axis=1)
+        df_final['FinalScore'] = df_final.apply(calculate_final_score, axis=1)
+        df_final['Trade_Quality'] = df_final.apply(get_trade_quality, axis=1)
+        df_final['Signal'] = df_final['Z_Score'].apply(get_signal)
+        df_final = df_final.sort_values(by=['FinalScore', 'Z_Score', 'Cointegration_PValue'], ascending=[False, False, True])
+        final_columns = [
+            'Ticker1', 'Ticker2', 'Signal', 'Trade_Quality',
+            'MeanReversion_Rating', 'MeanReversion_Prob', 'FinalScore',
+            'Z_Score', 'ZScore_Percentile', 'Correlation',
+            'Rolling_Correlation', 'Cointegration_PValue', 'ADF_Statistic',
+            'ADF_PValue', 'Beta', 'Half_Life', 'Hurst',
+            'Position_Size', 'Risk_Reward', 'Volatility',
+            'Spread', 'Rolling_Mean', 'Rolling_Std', 'Distance_Pct',
+            'Entry_Spread', 'Target_Spread', 'Stop_Spread',
+            'Expected_Move', 'Expected_Return_Pct',
+            'Avg_Volume_1', 'Avg_Volume_2',
+            'Sector1', 'Sector2', 'Same_Sector'
+        ]
+        df_final = df_final[final_columns]
+        df_final.to_excel(f"{output_dir}/pair_signals_final.xlsx", index=False)
+        print(f"    ✓ pair_signals_final.xlsx ({len(df_final):,} pairs)")
+        quality_rank = {'A+': 5, 'A': 4, 'B+': 3, 'B': 2, 'C': 1}
+        df_final['Trade_Quality_Score'] = df_final['Trade_Quality'].map(quality_rank)
+        df_top10 = df_final.nlargest(10, ['Trade_Quality_Score', 'FinalScore', 'MeanReversion_Prob'])
+        df_top10 = df_top10.drop(columns=['Trade_Quality_Score'])
+        df_top10.to_excel(f"{output_dir}/pair_signals_top10.xlsx", index=False)
+        print(f"    ✓ pair_signals_top10.xlsx ({len(df_top10)} best opportunities)")
+    else:
+        empty_final_columns = [
+            'Ticker1', 'Ticker2', 'Signal', 'Trade_Quality',
+            'MeanReversion_Rating', 'MeanReversion_Prob', 'FinalScore',
+            'Z_Score', 'ZScore_Percentile', 'Correlation',
+            'Rolling_Correlation', 'Cointegration_PValue', 'ADF_Statistic',
+            'ADF_PValue', 'Beta', 'Half_Life', 'Hurst',
+            'Position_Size', 'Risk_Reward', 'Volatility',
+            'Spread', 'Rolling_Mean', 'Rolling_Std', 'Distance_Pct',
+            'Entry_Spread', 'Target_Spread', 'Stop_Spread',
+            'Expected_Move', 'Expected_Return_Pct',
+            'Avg_Volume_1', 'Avg_Volume_2',
+            'Sector1', 'Sector2', 'Same_Sector'
+        ]
+        empty_df = pd.DataFrame(columns=empty_final_columns)
+        empty_df.to_excel(f"{output_dir}/pair_signals_final.xlsx", index=False)
+        print(f"    ✓ pair_signals_final.xlsx (0 pairs - empty file created)")
+        empty_df.to_excel(f"{output_dir}/pair_signals_top10.xlsx", index=False)
+        print(f"    ✓ pair_signals_top10.xlsx (0 pairs - empty file created)")
+    
+    print(f"\n🗜️ Creating ZIP...")
+    with zipfile.ZipFile("pair_signals.zip", 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+        for f in os.listdir(output_dir):
+            if f.endswith('.xlsx'):
+                z.write(os.path.join(output_dir, f), f)
+    print(f"    ✅ pair_signals.zip created")
+    print(f"    ✅ Excel files preserved in {output_dir}/ folder")
+    
+    print("\n" + "=" * 80)
+    print("✅ SCAN COMPLETE!")
+    print(f"    Stocks analyzed: {len(close_prices.columns)}")
+    print(f"    Pairs tested: {total_pairs:,}")
+    print(f"    Qualified pairs: {len(results):,}")
+    print(f"    FINAL TRADING PAIRS: {len(df_final) if not df_final.empty else 0:,}")
+    
+    if not df_final.empty and len(df_final) > 0:
+        print("\n📈 TOP 5 PAIRS BY FINAL SCORE:")
+        top = df_final.nlargest(5, ['FinalScore', 'Z_Score'])[
+            ['Ticker1', 'Ticker2', 'Trade_Quality', 'MeanReversion_Rating',
+             'FinalScore', 'Z_Score', 'Signal']
+        ]
+        for _, row in top.iterrows():
+            print(f"    {row['Ticker1']:15} - {row['Ticker2']:15} | Quality={row['Trade_Quality']} | Score={row['FinalScore']:.1f}")
+    else:
+        print("\n💡 No final pairs found. Try lowering thresholds further.")
+    
+    print("\n📁 Output Files Saved:")
+    print("    - output/pair_signals.xlsx")
+    print("    - output/pair_signals_same_sector.xlsx")
+    print("    - output/pair_signals_beta.xlsx")
+    print("    - output/pair_signals_final.xlsx")
+    print("    - output/pair_signals_top10.xlsx")
+    print("    - pair_signals.zip")
+    print("=" * 80)
 
-# ==================== MAIN SYSTEM ====================
-class PairTradingSystem:
-    def __init__(self):
-        self.api = AngelOneAPI()
-        self.signal_reader = SignalReader(EXCEL_FILE)
-        self.entry_manager = EntryManager(self.api)
-        self.exit_manager = ExitManager(self.api)
-        
-    def run(self):
-        """Main execution loop"""
-        print("=" * 60)
-        print("🚀 PAIR TRADING SYSTEM V3")
-        print("   Excel Based + Angel One Futures")
-        print("=" * 60)
-        
-        # Connect to Angel One
-        print("\n🔌 Connecting to Angel One...")
-        if not self.api.connect():
-            print("❌ Could not connect to Angel One")
-            return
-        
-        # Read signals from Excel
-        print(f"\n📂 Reading signals from: {EXCEL_FILE}")
-        signals = self.signal_reader.read_signals()
-        
-        if not signals:
-            print("❌ No signals found in Excel")
-            return
-        
-        # Show signals
-        print("\n📊 SIGNALS FROM EXCEL:")
-        for i, signal in enumerate(signals, 1):
-            print(f"   {i}. {signal['Ticker1']} - {signal['Ticker2']}")
-            print(f"      Z-Score: {signal['Z_Score']:.2f}")
-            print(f"      Action: {signal['Signal']}")
-        
-        # Entry
-        print("\n" + "=" * 60)
-        print("📈 EXECUTING ENTRIES")
-        print("=" * 60)
-        
-        for signal in signals[:3]:  # Only first 3 pairs
-            position = self.entry_manager.enter_trade(signal)
-            if position:
-                print(f"✅ Position Active: {position['Ticker1']}-{position['Ticker2']}")
-        
-        # Continuous monitoring for exit
-        print("\n" + "=" * 60)
-        print("📊 MONITORING POSITIONS")
-        print("=" * 60)
-        
-        while self.entry_manager.active_positions:
-            print(f"\n⏰ Checking {len(self.entry_manager.active_positions)} active positions at {datetime.now().strftime('%H:%M:%S')}")
-            
-            # Check each position
-            for position in self.entry_manager.active_positions[:]:
-                exited = self.exit_manager.check_and_exit(position)
-                if exited:
-                    # Remove from active positions
-                    self.entry_manager.active_positions.remove(position)
-            
-            # Wait before next check (30 seconds)
-            if self.entry_manager.active_positions:
-                time.sleep(30)
-        
-        # Show summary
-        print("\n" + "=" * 60)
-        print("📊 TRADING SUMMARY")
-        print("=" * 60)
-        
-        if self.exit_manager.closed_positions:
-            df_summary = pd.DataFrame(self.exit_manager.closed_positions)
-            print(df_summary[['Ticker1', 'Ticker2', 'Exit_Reason', 'Total_PnL']].to_string(index=False))
-            
-            total_pnl = df_summary['Total_PnL'].sum()
-            print(f"\nTotal P&L: ₹{total_pnl:.2f}")
-        else:
-            print("No positions closed yet")
-
-# ==================== RUN ====================
 if __name__ == "__main__":
-    system = PairTradingSystem()
-    system.run()
+    main()
