@@ -589,9 +589,11 @@ def main():
     print(f"    Pairs tested: {total_pairs:,}")
     print(f"    Qualified pairs: {len(results):,}")
     print(f"    FINAL TRADING PAIRS: {len(df_final) if not df_final.empty else 0:,}")
+    
+    # FIXED: Use FinalScore and Z_Score for sorting (numeric columns)
     if not df_final.empty and len(df_final) > 0:
-        print("\n📈 TOP 5 PAIRS BY TRADE QUALITY:")
-        top = df_final.nlargest(5, ['Trade_Quality', 'FinalScore'])[
+        print("\n📈 TOP 5 PAIRS BY FINAL SCORE:")
+        top = df_final.nlargest(5, ['FinalScore', 'Z_Score'])[
             ['Ticker1', 'Ticker2', 'Trade_Quality', 'MeanReversion_Rating',
              'FinalScore', 'Z_Score', 'Signal']
         ]
@@ -599,6 +601,7 @@ def main():
             print(f"    {row['Ticker1']:15} - {row['Ticker2']:15} | Quality={row['Trade_Quality']} | Score={row['FinalScore']:.1f}")
     else:
         print("\n💡 No final pairs found. Try lowering thresholds further.")
+    
     print("\n📁 Output Files Saved:")
     print("    - output/pair_signals.xlsx")
     print("    - output/pair_signals_same_sector.xlsx")
