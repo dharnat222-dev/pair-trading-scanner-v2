@@ -1,6 +1,6 @@
-
 """
-Professional Pair Trading Scanner V13 - ADVANCED STATISTICAL ANALYSIS
+Professional Pair Trading Scanner V14 - COMPLETE PROFESSIONAL SCANNER
+Features: Correlation | Cointegration | ADF | Half-Life | Hurst | Ranking | Excel | GitHub Actions
 """
 
 import pandas as pd
@@ -12,13 +12,12 @@ import statsmodels.api as sm
 import os
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
-import time
 import warnings
 warnings.filterwarnings('ignore')
 
-# ==================== 210 F&O STOCKS (CLEAN, VERIFIED) ====================
+# ==================== CONFIGURATION ====================
+# 210 F&O STOCKS
 FNO_210 = [
-    # BANKING & FINANCE
     "RELIANCE.NS", "TCS.NS", "HDFCBANK.NS", "INFY.NS", "HINDUNILVR.NS",
     "ICICIBANK.NS", "ITC.NS", "SBIN.NS", "BHARTIARTL.NS", "KOTAKBANK.NS",
     "HCLTECH.NS", "WIPRO.NS", "AXISBANK.NS", "LT.NS", "ASIANPAINT.NS",
@@ -58,7 +57,7 @@ FNO_210 = [
     "IGL.NS", "MGL.NS", "CNH.NS", "ASHOKA.NS", "IRB.NS"
 ]
 
-# Remove duplicates and bad tickers
+# Clean tickers
 BAD_TICKERS = ['AKZO.NS', 'SPICEJET.NS', 'FAIRCHEM.NS', 'NYKA.NS', 'LEMERITZ.NS', 'MCDOWELL.NS']
 FNO_210 = [t for t in FNO_210 if t not in BAD_TICKERS]
 FNO_210 = list(dict.fromkeys(FNO_210))
@@ -77,9 +76,22 @@ except ImportError:
     def get_sector(ticker):
         return "UNKNOWN"
 
+# ==================== FILTERS ====================
+CORRELATION_THRESHOLD = 0.70
+COINTEGRATION_THRESHOLD = 0.05
+BETA_MIN = 0.80
+BETA_MAX = 1.20
+VOLATILITY_THRESHOLD = 0.40
+LIQUIDITY_THRESHOLD = 500000
+ZSCORE_THRESHOLD = 2.0
+ADF_THRESHOLD = 0.05
+ROLLING_CORR_THRESHOLD = 0.70
+ROLLING_WINDOW = 60
+
+# ==================== DATA FETCHING ====================
 def fetch_data_individual(tickers, start_date, end_date):
-    """Fetch stocks individually - SLOW BUT RELIABLE"""
-    print(f"    Downloading {len(tickers)} stocks individually...")
+    """Fetch stocks individually - RELIABLE"""
+    print(f"    Downloading {len(tickers)} stocks...")
     
     close_data = {}
     volume_data = {}
@@ -96,17 +108,13 @@ def fetch_data_individual(tickers, start_date, end_date):
             if i % 20 == 0:
                 print(f"    Downloaded {i}/{total} stocks ({len(close_data)} successful)")
         except:
-            if i % 50 == 0:
-                print(f"    Warning: Failed at {i}/{total}")
             continue
     
     print(f"    ✅ Loaded {len(close_data)}/{total} stocks")
     
-    # Create DataFrames from the dictionaries
     close_df = pd.DataFrame(close_data).dropna()
     volume_df = pd.DataFrame(volume_data).dropna()
     
-    # Align indices (ensure same dates)
     common_idx = close_df.index.intersection(volume_df.index)
     if len(common_idx) > 0:
         close_df = close_df.loc[common_idx]
@@ -114,18 +122,17 @@ def fetch_data_individual(tickers, start_date, end_date):
     
     return close_df, volume_df
 
+# ==================== STATISTICAL CALCULATIONS ====================
 def calculate_half_life(spread):
-    """Calculate half-life of mean reversion using OLS"""
+    """Calculate half-life of mean reversion"""
     try:
         spread_lag = spread.shift(1).dropna()
         spread_diff = spread.diff().dropna()
         
-        # Align the series
         min_len = min(len(spread_lag), len(spread_diff))
         spread_lag = spread_lag.iloc[-min_len:]
         spread_diff = spread_diff.iloc[-min_len:]
         
-        # OLS regression: spread_diff = alpha + theta * spread_lag
         X = sm.add_constant(spread_lag)
         model = sm.OLS(spread_diff, X).fit()
         theta = model.params.iloc[1] if len(model.params) > 1 else -0.1
@@ -133,13 +140,12 @@ def calculate_half_life(spread):
         if theta >= 0:
             return float('inf')
         
-        half_life = -np.log(2) / theta
-        return half_life
+        return -np.log(2) / theta
     except:
         return float('inf')
 
 def calculate_hurst_exponent(price_series, max_lag=20):
-    """Calculate Hurst Exponent using Rescaled Range (R/S) analysis"""
+    """Calculate Hurst Exponent using R/S analysis"""
     try:
         series = price_series.dropna().values
         if len(series) < 100:
@@ -152,15 +158,13 @@ def calculate_hurst_exponent(price_series, max_lag=20):
         for lag in lags:
             if lag < 2:
                 continue
-            # Split the series into chunks
             n_chunks = len(series) // lag
             if n_chunks < 2:
                 continue
                 
             chunks = np.array_split(series[:n_chunks * lag], n_chunks)
-            
-            # Calculate R/S for each chunk
             rs_values = []
+            
             for chunk in chunks:
                 if len(chunk) < 2:
                     continue
@@ -178,7 +182,6 @@ def calculate_hurst_exponent(price_series, max_lag=20):
                     lag_values.append(lag)
         
         if len(tau) > 2:
-            # Log-log regression
             log_lag = np.log(lag_values)
             log_tau = np.log(tau)
             hurst, _ = np.polyfit(log_lag, log_tau, 1)
@@ -188,30 +191,121 @@ def calculate_hurst_exponent(price_series, max_lag=20):
     except:
         return 0.5
 
-def calculate_position_size(row):
-    """Calculate position size score based on volatility, liquidity, and beta"""
-    vol_score = 1 - min(row['Volatility'] / 0.4, 1)
-    liq_score = min(row['Avg_Volume_1'] / 10000000, 1)
+def calculate_final_score(row):
+    """Calculate Final Score (0-100)"""
+    corr_score = abs(row['Correlation'])
+    coint_score = 1 - min(row['Cointegration_PValue'] / 0.05, 1)
+    z_score = min(abs(row['Z_Score']) / 5, 1)
     beta_score = 1 - min(abs(row['Beta'] - 1) / 0.2, 1)
+    liquidity_score = min(row['Avg_Volume_1'] / 10000000, 1)
     
-    total_score = (0.4 * vol_score + 0.4 * liq_score + 0.2 * beta_score)
-    
-    if total_score >= 0.7:
-        return "Large"
-    elif total_score >= 0.4:
-        return "Medium"
+    # Half-Life score
+    half_life = row.get('Half_Life', 60)
+    if half_life <= 30:
+        hl_score = 1.0
+    elif half_life <= 60:
+        hl_score = 0.7
+    elif half_life <= 90:
+        hl_score = 0.4
     else:
-        return "Small"
+        hl_score = 0.1
+    
+    # Hurst score
+    hurst = row.get('Hurst', 0.5)
+    if hurst < 0.45:
+        hurst_score = 1.0
+    elif hurst < 0.55:
+        hurst_score = 0.7
+    elif hurst < 0.60:
+        hurst_score = 0.4
+    else:
+        hurst_score = 0.1
+    
+    # Volatility score
+    vol_score = 1 - min(row['Volatility'] / 0.4, 1)
+    
+    score = (0.25 * corr_score +
+             0.20 * coint_score +
+             0.15 * z_score +
+             0.10 * beta_score +
+             0.10 * liquidity_score +
+             0.10 * hl_score +
+             0.05 * hurst_score +
+             0.05 * vol_score)
+    
+    return round(score * 100, 2)
+
+def get_trade_quality(row):
+    """Determine Trade Quality"""
+    final_score = row.get('FinalScore', 50)
+    mr_prob = row.get('MeanReversion_Prob', 50)
+    
+    combined = (0.6 * final_score + 0.4 * mr_prob)
+    
+    if combined >= 85:
+        return "A+"
+    elif combined >= 75:
+        return "A"
+    elif combined >= 65:
+        return "B+"
+    elif combined >= 55:
+        return "B"
+    else:
+        return "C"
+
+def get_mean_reversion_probability(row):
+    """Calculate Mean Reversion Probability (0-100%)"""
+    try:
+        corr = abs(row.get('Correlation', 0.7))
+        coint_p = row.get('Cointegration_PValue', 0.05)
+        hurst = row.get('Hurst', 0.5)
+        half_life = row.get('Half_Life', 60)
+        adf_p = row.get('ADF_PValue', 0.05)
+        z_score = abs(row.get('Z_Score', 0))
+        
+        corr_score = min(corr / 0.9, 1.0)
+        coint_score = 1 - min(coint_p / 0.05, 1.0)
+        
+        if hurst < 0.45:
+            hurst_score = 1.0
+        elif hurst < 0.55:
+            hurst_score = 0.7
+        elif hurst < 0.60:
+            hurst_score = 0.4
+        else:
+            hurst_score = 0.1
+        
+        if half_life <= 30:
+            hl_score = 1.0
+        elif half_life <= 60:
+            hl_score = 0.7
+        elif half_life <= 90:
+            hl_score = 0.4
+        else:
+            hl_score = 0.1
+        
+        adf_score = 1 - min(adf_p / 0.05, 1.0)
+        z_score_score = min(z_score / 3, 1.0)
+        
+        total_score = (0.25 * corr_score +
+                       0.20 * coint_score +
+                       0.15 * hurst_score +
+                       0.15 * hl_score +
+                       0.15 * adf_score +
+                       0.10 * z_score_score)
+        
+        return min(round(total_score * 100, 2), 100.0)
+    except:
+        return 50.0
 
 def get_mean_reversion_rating(row):
-    """Determine Mean Reversion Rating based on multiple factors"""
+    """Determine Mean Reversion Rating"""
     half_life = row.get('Half_Life', 60)
     hurst = row.get('Hurst', 0.5)
     coint = row.get('Cointegration_PValue', 0.05)
     corr = abs(row.get('Correlation', 0.7))
     
     score = 0
-    # Half-Life scoring
     if half_life < 30:
         score += 4
     elif half_life < 60:
@@ -221,7 +315,6 @@ def get_mean_reversion_rating(row):
     else:
         score += 1
     
-    # Hurst scoring
     if hurst < 0.45:
         score += 4
     elif hurst < 0.55:
@@ -231,7 +324,6 @@ def get_mean_reversion_rating(row):
     else:
         score += 1
     
-    # Cointegration scoring
     if coint <= 0.01:
         score += 4
     elif coint <= 0.03:
@@ -241,7 +333,6 @@ def get_mean_reversion_rating(row):
     else:
         score += 1
     
-    # Correlation scoring
     if corr >= 0.85:
         score += 4
     elif corr >= 0.75:
@@ -260,115 +351,33 @@ def get_mean_reversion_rating(row):
     else:
         return "Poor"
 
-def calculate_risk_reward(spread, rolling_mean, rolling_std, z_score):
-    """Calculate Risk Reward Ratio"""
-    try:
-        if rolling_std <= 0:
-            return 0
-        
-        # Expected move to mean
-        expected_move = abs(spread - rolling_mean)
-        max_risk = 3 * rolling_std
-        
-        if max_risk == 0:
-            return 0
-        
-        rr_ratio = expected_move / max_risk
-        return min(rr_ratio, 5.0)  # Cap at 5x
-    except:
-        return 0
-
-def calculate_mean_reversion_probability(row):
-    """Calculate Mean Reversion Probability (0-100%) using multiple factors"""
-    try:
-        # Extract values
-        corr = abs(row.get('Correlation', 0.7))
-        coint_p = row.get('Cointegration_PValue', 0.05)
-        hurst = row.get('Hurst', 0.5)
-        half_life = row.get('Half_Life', 60)
-        adf_p = row.get('ADF_PValue', 0.05)
-        z_score = abs(row.get('Z_Score', 0))
-        
-        # Score components (0-1 range)
-        # Correlation score (higher is better)
-        corr_score = min(corr / 0.9, 1.0)
-        
-        # Cointegration score (lower p-value is better)
-        coint_score = 1 - min(coint_p / 0.05, 1.0)
-        
-        # Hurst score (lower is better for mean reversion)
-        if hurst < 0.45:
-            hurst_score = 1.0
-        elif hurst < 0.55:
-            hurst_score = 0.7
-        elif hurst < 0.60:
-            hurst_score = 0.4
-        else:
-            hurst_score = 0.1
-        
-        # Half-Life score (shorter is better)
-        if half_life <= 30:
-            hl_score = 1.0
-        elif half_life <= 60:
-            hl_score = 0.7
-        elif half_life <= 90:
-            hl_score = 0.4
-        else:
-            hl_score = 0.1
-        
-        # ADF score (lower p-value is better)
-        adf_score = 1 - min(adf_p / 0.05, 1.0)
-        
-        # Z-Score magnitude score (higher absolute Z is better, cap at 3)
-        z_score_score = min(z_score / 3, 1.0)
-        
-        # Weighted average (weights sum to 1)
-        weights = {
-            'correlation': 0.25,
-            'cointegration': 0.20,
-            'hurst': 0.15,
-            'half_life': 0.15,
-            'adf': 0.15,
-            'z_score': 0.10
-        }
-        
-        total_score = (
-            weights['correlation'] * corr_score +
-            weights['cointegration'] * coint_score +
-            weights['hurst'] * hurst_score +
-            weights['half_life'] * hl_score +
-            weights['adf'] * adf_score +
-            weights['z_score'] * z_score_score
-        )
-        
-        # Convert to percentage
-        probability = total_score * 100
-        return min(round(probability, 2), 100.0)
-        
-    except:
-        return 50.0
-
-def get_trade_quality(row):
-    """Determine Trade Quality based on FinalScore and Mean Reversion Probability"""
-    final_score = row.get('FinalScore', 50)
-    mr_prob = row.get('MeanReversion_Prob', 50)
+def get_position_size(row):
+    """Calculate Position Size"""
+    vol_score = 1 - min(row['Volatility'] / 0.4, 1)
+    liq_score = min(row['Avg_Volume_1'] / 10000000, 1)
+    beta_score = 1 - min(abs(row['Beta'] - 1) / 0.2, 1)
     
-    # Combined score
-    combined = (0.6 * final_score + 0.4 * mr_prob)
+    total_score = (0.4 * vol_score + 0.4 * liq_score + 0.2 * beta_score)
     
-    if combined >= 85:
-        return "A+"
-    elif combined >= 75:
-        return "A"
-    elif combined >= 65:
-        return "B+"
-    elif combined >= 55:
-        return "B"
+    if total_score >= 0.7:
+        return "Large"
+    elif total_score >= 0.4:
+        return "Medium"
     else:
-        return "C"
+        return "Small"
 
+def get_signal(zscore):
+    """Determine trading signal based on Z-Score"""
+    if zscore > 2:
+        return "SELL Stock1 / BUY Stock2"
+    elif zscore < -2:
+        return "BUY Stock1 / SELL Stock2"
+    else:
+        return "NO TRADE"
+
+# ==================== PAIR ANALYSIS ====================
 def analyze_pair(ticker1, ticker2, close_prices, volume_data, sector_map):
-    """Analyze a single pair with professional metrics"""
+    """Analyze a single pair - ALL FILTERS APPLIED HERE"""
     s1 = close_prices[ticker1]
     s2 = close_prices[ticker2]
     
@@ -381,55 +390,87 @@ def analyze_pair(ticker1, ticker2, close_prices, volume_data, sector_map):
     if len(ret1) < 100 or len(ret2) < 100:
         return None
     
-    # Correlation filter
+    # FILTER 1: Correlation
     corr = ret1.corr(ret2)
-    if pd.isna(corr) or abs(corr) < 0.70:
+    if pd.isna(corr) or abs(corr) < CORRELATION_THRESHOLD:
         return None
     
-    # Rolling Correlation (last 60 days)
-    rolling_corr = ret1.rolling(window=60).corr(ret2)
+    # FILTER 2: Rolling Correlation (60 days)
+    rolling_corr = ret1.rolling(window=ROLLING_WINDOW).corr(ret2)
     if len(rolling_corr) > 0:
         rolling_corr_last = rolling_corr.iloc[-1]
-        if pd.isna(rolling_corr_last) or abs(rolling_corr_last) < 0.70:
+        if pd.isna(rolling_corr_last) or abs(rolling_corr_last) < ROLLING_CORR_THRESHOLD:
             return None
     else:
         return None
     
-    # Cointegration test
+    # FILTER 3: Cointegration
     try:
         score, p_value, _ = coint(s1, s2)
     except:
         return None
     
-    if p_value > 0.05:
+    if p_value > COINTEGRATION_THRESHOLD:
         return None
     
-    # Calculate Hedge Ratio using OLS (statsmodels.api)
+    # FILTER 4: Beta (via OLS)
     try:
-        # Prepare data for OLS
         X = sm.add_constant(s1)
         model = sm.OLS(s2, X).fit()
         beta = model.params.iloc[1] if len(model.params) > 1 else 1.0
-        alpha = model.params.iloc[0] if len(model.params) > 0 else 0.0
     except:
-        # Fallback to polyfit if OLS fails
         beta, alpha = np.polyfit(s1.values, s2.values, 1)
     
-    # Beta filter: 0.8 to 1.2
-    if beta < 0.8 or beta > 1.2:
+    if beta < BETA_MIN or beta > BETA_MAX:
         return None
     
-    # Calculate Spread using Beta
+    # Calculate Spread
     spread = s1 - beta * s2
     
-    # Rolling 60-day statistics
-    if len(spread) < 60:
+    # FILTER 5: ADF Test on Spread
+    try:
+        adf_result = adfuller(spread.dropna(), autolag='AIC')
+        adf_stat = adf_result[0]
+        adf_pvalue = adf_result[1]
+        
+        if adf_pvalue > ADF_THRESHOLD:
+            return None
+    except:
+        adf_stat = -2.0
+        adf_pvalue = 0.10
+        if adf_pvalue > ADF_THRESHOLD:
+            return None
+    
+    # FILTER 6: Volatility
+    annualized_vol = ret1.std() * np.sqrt(252)
+    if annualized_vol > VOLATILITY_THRESHOLD:
         return None
     
-    rolling_mean = spread.rolling(window=60).mean()
-    rolling_std = spread.rolling(window=60).std()
+    # FILTER 7: Liquidity
+    try:
+        vol1 = volume_data[ticker1].tail(20).mean()
+        vol2 = volume_data[ticker2].tail(20).mean()
+        
+        if vol1 < LIQUIDITY_THRESHOLD or vol2 < LIQUIDITY_THRESHOLD:
+            return None
+    except:
+        return None
     
-    # Get last values
+    # FILTER 8: Same Sector
+    sector1 = sector_map.get(ticker1, 'Unknown')
+    sector2 = sector_map.get(ticker2, 'Unknown')
+    same_sector = sector1 == sector2 and sector1 != 'Unknown'
+    
+    if not same_sector:
+        return None
+    
+    # Calculate Rolling Metrics (60-day)
+    if len(spread) < ROLLING_WINDOW:
+        return None
+    
+    rolling_mean = spread.rolling(window=ROLLING_WINDOW).mean()
+    rolling_std = spread.rolling(window=ROLLING_WINDOW).std()
+    
     last_spread = spread.iloc[-1]
     last_mean = rolling_mean.iloc[-1]
     last_std = rolling_std.iloc[-1]
@@ -437,16 +478,19 @@ def analyze_pair(ticker1, ticker2, close_prices, volume_data, sector_map):
     if pd.isna(last_mean) or pd.isna(last_std) or last_std == 0:
         return None
     
+    # Z-Score (60-day rolling)
     zscore = (last_spread - last_mean) / last_std
     
-    # Percentile Rank of current Z-Score over last 1 year
+    # FILTER 9: Z-Score
+    if abs(zscore) < ZSCORE_THRESHOLD:
+        return None
+    
+    # Percentile Rank of Z-Score
     try:
-        # Calculate Z-Score for entire spread history
         full_mean = spread.mean()
         full_std = spread.std()
         if full_std > 0:
             full_z_scores = (spread - full_mean) / full_std
-            # Get percentile of current Z-Score
             zscore_percentile = (full_z_scores < zscore).sum() / len(full_z_scores) * 100
             zscore_percentile = round(zscore_percentile, 2)
         else:
@@ -456,62 +500,25 @@ def analyze_pair(ticker1, ticker2, close_prices, volume_data, sector_map):
     
     distance_pct = ((last_spread - last_mean) / last_mean) * 100 if last_mean != 0 else 0
     
-    # Volatility filter
-    annualized_vol = ret1.std() * np.sqrt(252)
-    if annualized_vol > 0.60:
-        return None
-    
-    # Volume filter - use cached volume data
-    try:
-        vol1 = volume_data[ticker1].tail(20).mean()
-        vol2 = volume_data[ticker2].tail(20).mean()
-        
-        if vol1 < 100000 or vol2 < 100000:
-            return None
-    except:
-        return None
-    
-    sector1 = sector_map.get(ticker1, 'Unknown')
-    sector2 = sector_map.get(ticker2, 'Unknown')
-    same_sector = sector1 == sector2 and sector1 != 'Unknown'
-    
-    # Same sector filter
-    if not same_sector:
-        return None
-    
-    # Calculate Half-Life
+    # Half-Life
     half_life = calculate_half_life(spread)
     
-    # Calculate Hurst Exponent
+    # Hurst Exponent
     hurst = calculate_hurst_exponent(spread)
     
-    # Calculate ADF Test on Spread
-    try:
-        adf_result = adfuller(spread.dropna(), autolag='AIC')
-        adf_stat = adf_result[0]
-        adf_pvalue = adf_result[1]
-        
-        # Reject if ADF P-Value > 0.05
-        if adf_pvalue > 0.10:
-            return None
-    except:
-        adf_stat = -2.0
-        adf_pvalue = 0.10
-        # If ADF test fails, still proceed but log warning (skip if p > 0.05)
-        if adf_pvalue > 0.10:
-            return None
-    
-    # Calculate Entry and Target levels
+    # Entry/Target/Stop levels
     entry_spread = last_spread
     target_spread = last_mean
     stop_spread = last_mean + 3 * last_std
     
-    # Expected spread move
     expected_move = abs(entry_spread - target_spread)
     expected_return_pct = (expected_move / abs(entry_spread)) * 100 if entry_spread != 0 else 0
     
-    # Risk Reward Ratio
-    risk_reward = calculate_risk_reward(last_spread, last_mean, last_std, zscore)
+    # Risk Reward
+    if last_std > 0:
+        risk_reward = min(expected_move / (3 * last_std), 5.0)
+    else:
+        risk_reward = 0
     
     return {
         'Ticker1': ticker1,
@@ -527,10 +534,10 @@ def analyze_pair(ticker1, ticker2, close_prices, volume_data, sector_map):
         'Rolling_Mean': round(last_mean, 4),
         'Rolling_Std': round(last_std, 4),
         'Distance_Pct': round(distance_pct, 2),
-        'Avg_Volume_1': round(vol1, 0) if 'vol1' in locals() else 0,
-        'Avg_Volume_2': round(vol2, 0) if 'vol2' in locals() else 0,
-        'Half_Life': round(half_life, 2) if half_life != float('inf') else float('inf'),
-        'Hurst': round(hurst, 4) if hurst else 0.5,
+        'Avg_Volume_1': round(vol1, 0),
+        'Avg_Volume_2': round(vol2, 0),
+        'Half_Life': round(half_life, 2) if half_life != float('inf') else 999.99,
+        'Hurst': round(hurst, 4),
         'ADF_Statistic': round(adf_stat, 4),
         'ADF_PValue': round(adf_pvalue, 4),
         'Entry_Spread': round(entry_spread, 4),
@@ -544,15 +551,19 @@ def analyze_pair(ticker1, ticker2, close_prices, volume_data, sector_map):
         'Same_Sector': same_sector
     }
 
+# ==================== MAIN ====================
 def main():
-    print("=" * 70)
-    print("🚀 PROFESSIONAL PAIR TRADING SCANNER V13")
-    print("    Advanced Statistical Analysis (ADF, Rolling Correlation, Percentile)")
-    print("=" * 70)
+    print("=" * 80)
+    print("🚀 PROFESSIONAL PAIR TRADING SCANNER V14")
+    print("    Correlation | Cointegration | ADF | Half-Life | Hurst | Ranking")
+    print("=" * 80)
     
     print(f"\n📊 Configuration:")
     print(f"    Total stocks: {len(TICKERS)}")
     print(f"    Period: {START_DATE} to {END_DATE}")
+    print(f"    Filters: Correlation≥0.70 | Rolling Corr≥0.70 | Cointegration≤0.05")
+    print(f"             Beta 0.80-1.20 | Volatility≤0.40 | Liquidity≥500K")
+    print(f"             Same Sector | ADF≤0.05 | |Z-Score|>2")
     
     print(f"\n📥 Fetching data...")
     close_prices, volume_data = fetch_data_individual(TICKERS, START_DATE, END_DATE)
@@ -576,9 +587,7 @@ def main():
     total_pairs = len(tickers) * (len(tickers) - 1) // 2
     
     print(f"\n🔍 Testing {total_pairs:,} pairs...")
-    print("    Filters: Correlation≥0.70 | Rolling Corr≥0.70 | Cointegration≤0.05")
-    print("             | Beta 0.8-1.2 | Volatility≤0.40 | Liquidity>500K")
-    print("             | Same Sector | ADF P-Value≤0.05 | Half-Life & Hurst")
+    print("    ⏳ This may take 5-10 minutes for 210 stocks...")
     
     pairs = [(tickers[i], tickers[j]) 
              for i in range(len(tickers)) 
@@ -601,71 +610,67 @@ def main():
                 print(f"    Processed {processed:,}/{total_pairs:,} pairs ({len(results)} found)")
     
     if not results:
-        print("\n⚠️  No pairs found!")
+        print("\n⚠️  No pairs found with current filters!")
+        print("💡 Try: Lower thresholds or add more stocks")
         return
     
-    print(f"\n✅ Found {len(results)} pairs")
+    print(f"\n✅ Found {len(results)} qualified pairs")
     
+    # ==================== SAVE OUTPUTS ====================
     output_dir = "output"
     os.makedirs(output_dir, exist_ok=True)
     
     df = pd.DataFrame(results)
     
-    # All pairs (already filtered)
+    # 1. All qualified pairs
     df.to_excel(f"{output_dir}/pair_signals.xlsx", index=False)
     print(f"    ✓ pair_signals.xlsx ({len(df):,} pairs)")
     
-    # Same sector filter
+    # 2. Same sector pairs
     df_same = df[df['Same_Sector'] == True]
     df_same.to_excel(f"{output_dir}/pair_signals_same_sector.xlsx", index=False)
     print(f"    ✓ pair_signals_same_sector.xlsx ({len(df_same):,} pairs)")
     
-    # Beta filter: (Beta >= 0.8) & (Beta <= 1.2)
-    df_beta = df[(df['Beta'] >= 0.8) & (df['Beta'] <= 1.2)]
+    # 3. Beta filtered
+    df_beta = df[(df['Beta'] >= BETA_MIN) & (df['Beta'] <= BETA_MAX)]
     df_beta.to_excel(f"{output_dir}/pair_signals_beta.xlsx", index=False)
     print(f"    ✓ pair_signals_beta.xlsx ({len(df_beta):,} pairs)")
     
-    # Final filter with all conditions
+    # 4. Final filtered pairs (ready for trading)
     df_final = df[(df['Same_Sector'] == True) & 
-                  (df['Beta'] >= 0.8) & 
-                  (df['Beta'] <= 1.2) & 
-                  (abs(df['Z_Score']) > 2) &
-                  (df['Volatility'] <= 0.40) &
-                  (df['Avg_Volume_1'] >= 500000) &
-                  (df['Avg_Volume_2'] >= 500000) &
-                  (df['ADF_PValue'] <= 0.10) &
-                  (abs(df['Rolling_Correlation']) >= 0.60)]
+                  (df['Beta'] >= BETA_MIN) & 
+                  (df['Beta'] <= BETA_MAX) & 
+                  (abs(df['Z_Score']) > ZSCORE_THRESHOLD) &
+                  (df['Volatility'] <= VOLATILITY_THRESHOLD) &
+                  (df['Avg_Volume_1'] >= LIQUIDITY_THRESHOLD) &
+                  (df['Avg_Volume_2'] >= LIQUIDITY_THRESHOLD) &
+                  (df['ADF_PValue'] <= ADF_THRESHOLD) &
+                  (abs(df['Rolling_Correlation']) >= ROLLING_CORR_THRESHOLD)]
     
     if not df_final.empty:
-        # Calculate Mean Reversion Probability
-        df_final['MeanReversion_Prob'] = df_final.apply(calculate_mean_reversion_probability, axis=1)
-        
-        # Add Mean Reversion Rating
+        # Add professional columns
+        df_final['MeanReversion_Prob'] = df_final.apply(get_mean_reversion_probability, axis=1)
         df_final['MeanReversion_Rating'] = df_final.apply(get_mean_reversion_rating, axis=1)
-        
-        # Add Position Size
-        df_final['Position_Size'] = df_final.apply(calculate_position_size, axis=1)
-        
-        # Add FinalScore with new weights
-        df_final['FinalScore'] = df_final.apply(calculate_final_score_professional, axis=1)
-        
-        # Add Trade Quality
+        df_final['Position_Size'] = df_final.apply(get_position_size, axis=1)
+        df_final['FinalScore'] = df_final.apply(calculate_final_score, axis=1)
         df_final['Trade_Quality'] = df_final.apply(get_trade_quality, axis=1)
+        df_final['Signal'] = df_final['Z_Score'].apply(get_signal)
         
-        # Sort: Highest FinalScore, Highest Z-Score, Lowest Cointegration P-Value
+        # Sort by FinalScore, Z-Score, Cointegration P-Value
         df_final = df_final.sort_values(
             by=['FinalScore', 'Z_Score', 'Cointegration_PValue'],
             ascending=[False, False, True]
         )
         
-        # Reorder columns professionally with new metrics
+        # Define column order
         column_order = [
-            'Ticker1', 'Ticker2', 'Trade_Quality', 'MeanReversion_Rating',
-            'MeanReversion_Prob', 'FinalScore', 'Z_Score', 'ZScore_Percentile',
-            'Correlation', 'Rolling_Correlation', 'Cointegration_PValue',
-            'ADF_Statistic', 'ADF_PValue', 'Beta', 'Half_Life', 'Hurst',
-            'Position_Size', 'Risk_Reward', 'Volatility', 'Spread',
-            'Rolling_Mean', 'Rolling_Std', 'Distance_Pct',
+            'Ticker1', 'Ticker2', 'Signal', 'Trade_Quality', 
+            'MeanReversion_Rating', 'MeanReversion_Prob', 'FinalScore',
+            'Z_Score', 'ZScore_Percentile', 'Correlation', 
+            'Rolling_Correlation', 'Cointegration_PValue', 'ADF_Statistic',
+            'ADF_PValue', 'Beta', 'Half_Life', 'Hurst',
+            'Position_Size', 'Risk_Reward', 'Volatility',
+            'Spread', 'Rolling_Mean', 'Rolling_Std', 'Distance_Pct',
             'Entry_Spread', 'Target_Spread', 'Stop_Spread',
             'Expected_Move', 'Expected_Return_Pct',
             'Avg_Volume_1', 'Avg_Volume_2',
@@ -676,40 +681,37 @@ def main():
         df_final.to_excel(f"{output_dir}/pair_signals_final.xlsx", index=False)
         print(f"    ✓ pair_signals_final.xlsx ({len(df_final):,} pairs)")
         
-        # Create TOP 10 Excel file with proper ranking
-        # Create temporary numeric rank for Trade_Quality
+        # TOP 10 opportunities
         quality_rank = {'A+': 5, 'A': 4, 'B+': 3, 'B': 2, 'C': 1}
         df_final['Trade_Quality_Score'] = df_final['Trade_Quality'].map(quality_rank)
-        
-        # Sort by Trade_Quality_Score, FinalScore, MeanReversion_Prob
         df_top10 = df_final.nlargest(10, ['Trade_Quality_Score', 'FinalScore', 'MeanReversion_Prob'])
-        
-        # Remove temporary column before saving
         df_top10 = df_top10.drop(columns=['Trade_Quality_Score'])
-        
         df_top10.to_excel(f"{output_dir}/pair_signals_top10.xlsx", index=False)
         print(f"    ✓ pair_signals_top10.xlsx (10 best opportunities)")
         
     else:
-        # Create empty files with professional columns
-        empty_df = pd.DataFrame(columns=[
-            'Ticker1', 'Ticker2', 'Trade_Quality', 'MeanReversion_Rating',
-            'MeanReversion_Prob', 'FinalScore', 'Z_Score', 'ZScore_Percentile',
-            'Correlation', 'Rolling_Correlation', 'Cointegration_PValue',
-            'ADF_Statistic', 'ADF_PValue', 'Beta', 'Half_Life', 'Hurst',
-            'Position_Size', 'Risk_Reward', 'Volatility', 'Spread',
-            'Rolling_Mean', 'Rolling_Std', 'Distance_Pct',
+        # Empty files
+        empty_cols = [
+            'Ticker1', 'Ticker2', 'Signal', 'Trade_Quality',
+            'MeanReversion_Rating', 'MeanReversion_Prob', 'FinalScore',
+            'Z_Score', 'ZScore_Percentile', 'Correlation',
+            'Rolling_Correlation', 'Cointegration_PValue', 'ADF_Statistic',
+            'ADF_PValue', 'Beta', 'Half_Life', 'Hurst',
+            'Position_Size', 'Risk_Reward', 'Volatility',
+            'Spread', 'Rolling_Mean', 'Rolling_Std', 'Distance_Pct',
             'Entry_Spread', 'Target_Spread', 'Stop_Spread',
             'Expected_Move', 'Expected_Return_Pct',
             'Avg_Volume_1', 'Avg_Volume_2',
             'Sector1', 'Sector2', 'Same_Sector'
-        ])
+        ]
+        empty_df = pd.DataFrame(columns=empty_cols)
         empty_df.to_excel(f"{output_dir}/pair_signals_final.xlsx", index=False)
         print(f"    ✓ pair_signals_final.xlsx (0 pairs)")
         
         empty_df.to_excel(f"{output_dir}/pair_signals_top10.xlsx", index=False)
         print(f"    ✓ pair_signals_top10.xlsx (0 pairs)")
     
+    # ==================== CREATE ZIP ====================
     print(f"\n🗜️ Creating ZIP...")
     with zipfile.ZipFile("pair_signals.zip", 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as z:
         for f in os.listdir(output_dir):
@@ -718,24 +720,31 @@ def main():
     
     print(f"    ✅ pair_signals.zip created")
     
-    print("\n" + "=" * 70)
+    # ==================== SUMMARY ====================
+    print("\n" + "=" * 80)
     print("✅ SCAN COMPLETE!")
-    print(f"    Stocks: {len(close_prices.columns)}")
+    print(f"    Stocks analyzed: {len(close_prices.columns)}")
     print(f"    Pairs tested: {total_pairs:,}")
-    print(f"    Qualified: {len(results):,}")
-    print(f"    FINAL: {len(df_final) if not df_final.empty else 0:,}")
+    print(f"    Qualified pairs: {len(results):,}")
+    print(f"    FINAL TRADING PAIRS: {len(df_final) if not df_final.empty else 0:,}")
     
     if not df_final.empty and len(df_final) > 0:
         print("\n📈 TOP 5 PAIRS BY TRADE QUALITY:")
         top = df_final.nlargest(5, ['Trade_Quality', 'FinalScore'])[
-            ['Ticker1', 'Ticker2', 'Trade_Quality', 'MeanReversion_Rating', 
-             'MeanReversion_Prob', 'FinalScore', 'Z_Score']
+            ['Ticker1', 'Ticker2', 'Trade_Quality', 'MeanReversion_Rating',
+             'FinalScore', 'Z_Score', 'Signal']
         ]
         for _, row in top.iterrows():
-            print(f"    {row['Ticker1']:15} - {row['Ticker2']:15} | Quality={row['Trade_Quality']} | MR_Prob={row['MeanReversion_Prob']:.1f}%")
+            print(f"    {row['Ticker1']:15} - {row['Ticker2']:15} | Quality={row['Trade_Quality']} | Score={row['FinalScore']:.1f}")
     
-    print("=" * 70)
+    print("\n📁 Output Files:")
+    print("    - pair_signals.xlsx (All qualified pairs)")
+    print("    - pair_signals_same_sector.xlsx (Same sector only)")
+    print("    - pair_signals_beta.xlsx (Beta filtered)")
+    print("    - pair_signals_final.xlsx (Ready for trading)")
+    print("    - pair_signals_top10.xlsx (Best 10 opportunities)")
+    print("    - pair_signals.zip (All files compressed)")
+    print("=" * 80)
 
 if __name__ == "__main__":
     main()
-
