@@ -1,5 +1,5 @@
 """
-Professional Pair Trading Scanner V14 - WITH MOCK MODE
+Professional Pair Trading Scanner V14 - WITH ACTION1/ACTION2 COLUMNS
 """
 
 import pandas as pd
@@ -52,7 +52,6 @@ else:
         print("✅ Using smartapi-python")
     except ImportError:
         print("❌ smartapi-python not found, falling back to mock mode")
-        # Use mock if import fails
         class SmartConnect:
             def __init__(self, api_key=None):
                 self.api_key = api_key
@@ -79,13 +78,12 @@ else:
                 return {'data': [{'symbol': symbol, 'token': 'mock'}]}
 
 # ==================== CONFIGURATION ====================
-# LOOSE FILTERS FOR TESTING
-CORRELATION_THRESHOLD = 0.50
+CORRELATION_THRESHOLD = 0.70       # મજબૂત સહસંબંધ (સ્ટ્રિક્ટ)
 COINTEGRATION_THRESHOLD = 0.15
 BETA_MIN = 0.50
 BETA_MAX = 1.50
 VOLATILITY_THRESHOLD = 0.60
-LIQUIDITY_THRESHOLD = 200000
+LIQUIDITY_THRESHOLD = 50000        # ઓછી લિક્વિડિટી ધરાવતા સ્ટોક્સ પણ આવશે
 ZSCORE_THRESHOLD = 1.2
 ADF_THRESHOLD = 0.15
 ROLLING_CORR_THRESHOLD = 0.50
@@ -372,13 +370,15 @@ def get_position_size(row):
     else:
         return "Small"
 
+# ==================== GET SIGNAL WITH ACTION1/ACTION2 ====================
 def get_signal(zscore):
-    if zscore > 2:
-        return "SELL Stock1 / BUY Stock2"
-    elif zscore < -2:
-        return "BUY Stock1 / SELL Stock2"
+    """Return buy/sell actions for both stocks"""
+    if zscore > 1.2:
+        return 'SELL', 'BUY'
+    elif zscore < -1.2:
+        return 'BUY', 'SELL'
     else:
-        return "NO TRADE"
+        return 'NO TRADE', 'NO TRADE'
 
 # ==================== PAIR ANALYSIS ====================
 def analyze_pair(ticker1, ticker2, close_prices, volume_data, sector_map):
@@ -505,31 +505,10 @@ def analyze_pair(ticker1, ticker2, close_prices, volume_data, sector_map):
         'Same_Sector': same_sector
     }
 
-# ==================== ANGEL ONE API WRAPPER ====================
-class AngelOneAPI:
-    def __init__(self):
-        self.connected = False
-        
-    def connect(self):
-        print("🔧 Mock API Connected")
-        self.connected = True
-        return True
-    
-    def get_ltp(self, symbol, exchange="NFO"):
-        import random
-        return round(random.uniform(100, 500), 2)
-    
-    def place_order(self, symbol, qty, buy_sell, price=None, exchange="NFO"):
-        print(f"🔧 MOCK ORDER: {symbol} {buy_sell} Qty:{qty}")
-        return f"MOCK_{int(datetime.now().timestamp())}"
-    
-    def get_token(self, symbol, exchange="NFO"):
-        return "MOCK_TOKEN"
-
 # ==================== MAIN ====================
 def main():
     print("=" * 80)
-    print("🚀 PROFESSIONAL PAIR TRADING SCANNER V14 - MOCK MODE")
+    print("🚀 PROFESSIONAL PAIR TRADING SCANNER V14 - WITH ACTION COLUMNS")
     print("=" * 80)
     
     if USE_MOCK_API:
@@ -626,17 +605,26 @@ def main():
         df_final = pd.DataFrame(columns=all_columns)
     
     if not df_final.empty:
+        # Add professional columns
         df_final['MeanReversion_Prob'] = df_final.apply(get_mean_reversion_probability, axis=1)
         df_final['MeanReversion_Rating'] = df_final.apply(get_mean_reversion_rating, axis=1)
         df_final['Position_Size'] = df_final.apply(get_position_size, axis=1)
         df_final['FinalScore'] = df_final.apply(calculate_final_score, axis=1)
         df_final['Trade_Quality'] = df_final.apply(get_trade_quality, axis=1)
-        df_final['Signal'] = df_final['Z_Score'].apply(get_signal)
+        
+        # ========== ADD ACTION1 AND ACTION2 COLUMNS ==========
+        df_final[['Action1', 'Action2']] = df_final['Z_Score'].apply(
+            lambda z: pd.Series(get_signal(z))
+        )
+        
+        # Sort
         df_final = df_final.sort_values(by=['FinalScore', 'Z_Score', 'Cointegration_PValue'], ascending=[False, False, True])
+        
+        # Reorder columns with Action1 and Action2 at front
         final_columns = [
-            'Ticker1', 'Ticker2', 'Signal', 'Trade_Quality',
-            'MeanReversion_Rating', 'MeanReversion_Prob', 'FinalScore',
-            'Z_Score', 'ZScore_Percentile', 'Correlation',
+            'Ticker1', 'Action1', 'Ticker2', 'Action2', 'Z_Score',
+            'Trade_Quality', 'MeanReversion_Rating', 'MeanReversion_Prob',
+            'FinalScore', 'ZScore_Percentile', 'Correlation',
             'Rolling_Correlation', 'Cointegration_PValue', 'ADF_Statistic',
             'ADF_PValue', 'Beta', 'Half_Life', 'Hurst',
             'Position_Size', 'Risk_Reward', 'Volatility',
@@ -647,19 +635,24 @@ def main():
             'Sector1', 'Sector2', 'Same_Sector'
         ]
         df_final = df_final[final_columns]
+        
         df_final.to_excel(f"{output_dir}/pair_signals_final.xlsx", index=False)
         print(f"    ✓ pair_signals_final.xlsx ({len(df_final):,} pairs)")
+        
+        # TOP 10
         quality_rank = {'A+': 5, 'A': 4, 'B+': 3, 'B': 2, 'C': 1}
         df_final['Trade_Quality_Score'] = df_final['Trade_Quality'].map(quality_rank)
         df_top10 = df_final.nlargest(10, ['Trade_Quality_Score', 'FinalScore', 'MeanReversion_Prob'])
         df_top10 = df_top10.drop(columns=['Trade_Quality_Score'])
         df_top10.to_excel(f"{output_dir}/pair_signals_top10.xlsx", index=False)
         print(f"    ✓ pair_signals_top10.xlsx ({len(df_top10)} best opportunities)")
+        
     else:
+        # Empty files
         empty_final_columns = [
-            'Ticker1', 'Ticker2', 'Signal', 'Trade_Quality',
-            'MeanReversion_Rating', 'MeanReversion_Prob', 'FinalScore',
-            'Z_Score', 'ZScore_Percentile', 'Correlation',
+            'Ticker1', 'Action1', 'Ticker2', 'Action2', 'Z_Score',
+            'Trade_Quality', 'MeanReversion_Rating', 'MeanReversion_Prob',
+            'FinalScore', 'ZScore_Percentile', 'Correlation',
             'Rolling_Correlation', 'Cointegration_PValue', 'ADF_Statistic',
             'ADF_PValue', 'Beta', 'Half_Life', 'Hurst',
             'Position_Size', 'Risk_Reward', 'Volatility',
@@ -693,11 +686,11 @@ def main():
     if not df_final.empty and len(df_final) > 0:
         print("\n📈 TOP 5 PAIRS BY FINAL SCORE:")
         top = df_final.nlargest(5, ['FinalScore', 'Z_Score'])[
-            ['Ticker1', 'Ticker2', 'Trade_Quality', 'MeanReversion_Rating',
-             'FinalScore', 'Z_Score', 'Signal']
+            ['Ticker1', 'Action1', 'Ticker2', 'Action2', 
+             'Trade_Quality', 'FinalScore', 'Z_Score']
         ]
         for _, row in top.iterrows():
-            print(f"    {row['Ticker1']:15} - {row['Ticker2']:15} | Quality={row['Trade_Quality']} | Score={row['FinalScore']:.1f}")
+            print(f"    {row['Ticker1']:15} {row['Action1']:4} {row['Ticker2']:15} {row['Action2']:4} | Quality={row['Trade_Quality']} | Score={row['FinalScore']:.1f}")
     else:
         print("\n💡 No final pairs found. Try lowering thresholds further.")
     
@@ -705,7 +698,7 @@ def main():
     print("    - output/pair_signals.xlsx")
     print("    - output/pair_signals_same_sector.xlsx")
     print("    - output/pair_signals_beta.xlsx")
-    print("    - output/pair_signals_final.xlsx")
+    print("    - output/pair_signals_final.xlsx (with Action1/Action2 columns)")
     print("    - output/pair_signals_top10.xlsx")
     print("    - pair_signals.zip")
     print("=" * 80)
