@@ -1,5 +1,13 @@
 """
-Professional Pair Trading Scanner V14 - WITH ACTION1/ACTION2 COLUMNS
+Professional Pair Trading Scanner V15 - WITH ACTION1/ACTION2 COLUMNS
+====================================================================
+Features:
+- Auto-download latest F&O stocks from NSE
+- Angel One SmartAPI integration (Mock/Real)
+- Full pair analysis with 10+ filters
+- Action1/Action2 columns for BUY/SELL
+- GitHub Actions ready with Excel exports
+- ZIP compression for artifacts
 """
 
 import pandas as pd
@@ -10,40 +18,54 @@ from statsmodels.tsa.stattools import coint, adfuller
 import statsmodels.api as sm
 import os
 import zipfile
+import io
+import requests
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import warnings
 warnings.filterwarnings('ignore')
 
+# ==================== CONFIGURATION ====================
+CORRELATION_THRESHOLD = 0.70
+COINTEGRATION_THRESHOLD = 0.15
+BETA_MIN = 0.50
+BETA_MAX = 1.50
+VOLATILITY_THRESHOLD = 0.60
+LIQUIDITY_THRESHOLD = 50000
+ZSCORE_THRESHOLD = 1.2
+ADF_THRESHOLD = 0.15
+ROLLING_CORR_THRESHOLD = 0.50
+ROLLING_WINDOW = 60
+
 # ==================== SMARTAPI MOCK MODE ====================
-USE_MOCK_API = True  # True = Mock Mode, False = Real API
+USE_MOCK_API = True
 
 if USE_MOCK_API:
     print("🔧 USING MOCK MODE - No real orders will be placed")
-    
+
     class SmartConnect:
         def __init__(self, api_key=None):
             self.api_key = api_key
             print("🔧 Mock SmartConnect initialized")
-        
+
         def generateSession(self, clientCode, password, totp):
             return {'data': {'jwtToken': 'mock', 'refreshToken': 'mock'}}
-        
+
         def getfeedToken(self):
             return 'mock'
-        
+
         def getProfile(self, refresh):
             return {'data': {'name': 'Mock User'}}
-        
+
         def ltpData(self, exchange, symbol, token):
             import random
             return {'data': {'ltp': round(random.uniform(100, 500), 2)}}
-        
+
         def placeOrder(self, params):
             import time
             order_id = f"MOCK_ORDER_{int(time.time())}"
             print(f"🔧 MOCK ORDER: {params}")
             return order_id
-        
+
         def searchScrip(self, exchange, symbol):
             return {'data': [{'symbol': symbol, 'token': 'mock'}]}
 else:
@@ -56,98 +78,164 @@ else:
             def __init__(self, api_key=None):
                 self.api_key = api_key
                 print("🔧 Fallback Mock SmartConnect")
-            
+
             def generateSession(self, clientCode, password, totp):
                 return {'data': {'jwtToken': 'mock', 'refreshToken': 'mock'}}
-            
+
             def getfeedToken(self):
                 return 'mock'
-            
+
             def getProfile(self, refresh):
                 return {'data': {'name': 'Mock User'}}
-            
+
             def ltpData(self, exchange, symbol, token):
                 import random
                 return {'data': {'ltp': round(random.uniform(100, 500), 2)}}
-            
+
             def placeOrder(self, params):
                 import time
                 return f"MOCK_ORDER_{int(time.time())}"
-            
+
             def searchScrip(self, exchange, symbol):
                 return {'data': [{'symbol': symbol, 'token': 'mock'}]}
 
-# ==================== CONFIGURATION ====================
-CORRELATION_THRESHOLD = 0.70       # મજબૂત સહસંબંધ (સ્ટ્રિક્ટ)
-COINTEGRATION_THRESHOLD = 0.15
-BETA_MIN = 0.50
-BETA_MAX = 1.50
-VOLATILITY_THRESHOLD = 0.60
-LIQUIDITY_THRESHOLD = 50000        # ઓછી લિક્વિડિટી ધરાવતા સ્ટોક્સ પણ આવશે
-ZSCORE_THRESHOLD = 1.2
-ADF_THRESHOLD = 0.15
-ROLLING_CORR_THRESHOLD = 0.50
-ROLLING_WINDOW = 60
+# ==================== AUTO-DOWNLOAD F&O STOCKS FROM NSE ====================
+def get_fno_stocks_from_nse():
+    """NSE પાસેથી લેટેસ્ટ F&O સ્ટોક્સ ડાઉનલોડ કરો"""
+    print("📥 Downloading latest F&O stock list from NSE...")
+    
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Accept-Encoding": "gzip, deflate, br",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    }
+    
+    for days_back in range(0, 10):
+        date = datetime.now() - timedelta(days=days_back)
+        date_str = date.strftime("%Y%m%d")
+        url = f"https://nsearchives.nseindia.com/content/fo/BhavCopy_NSE_FO_0_0_0_{date_str}_F_0000.csv.zip"
+        
+        try:
+            response = requests.get(url, headers=headers, timeout=30)
+            if response.status_code == 200:
+                print(f"✅ Downloaded F&O data for {date_str}")
+                with zipfile.ZipFile(io.BytesIO(response.content)) as z:
+                    csv_file = z.namelist()[0]
+                    with z.open(csv_file) as f:
+                        df = pd.read_csv(f)
+                
+                stocks = df['SYMBOL'].unique().tolist()
+                if 'INSTRUMENT' in df.columns:
+                    eq_stocks = df[df['INSTRUMENT'] == 'EQ']['SYMBOL'].unique().tolist()
+                    if eq_stocks:
+                        stocks = eq_stocks
+                
+                stocks_with_ns = [s + ".NS" for s in stocks if not pd.isna(s)]
+                print(f"📊 Found {len(stocks_with_ns)} F&O stocks from NSE")
+                return stocks_with_ns
+                
+        except Exception as e:
+            print(f"⚠️ No data for {date_str}: {e}")
+            continue
+    
+    print("❌ Could not download from NSE, using fallback")
+    return []
 
-# ==================== 210 F&O STOCKS ====================
-FNO_210 = [
-    "RELIANCE.NS", "TCS.NS", "HDFCBANK.NS", "INFY.NS", "HINDUNILVR.NS",
-    "ICICIBANK.NS", "ITC.NS", "SBIN.NS", "BHARTIARTL.NS", "KOTAKBANK.NS",
-    "HCLTECH.NS", "WIPRO.NS", "AXISBANK.NS", "LT.NS", "ASIANPAINT.NS",
-    "MARUTI.NS", "SUNPHARMA.NS", "TITAN.NS", "ULTRACEMCO.NS", "BAJFINANCE.NS",
-    "NTPC.NS", "ONGC.NS", "POWERGRID.NS", "M&M.NS", "TATASTEEL.NS",
-    "JSWSTEEL.NS", "HDFCLIFE.NS", "SBILIFE.NS", "TECHM.NS", "NESTLEIND.NS",
-    "BRITANNIA.NS", "HINDALCO.NS", "GRASIM.NS", "DIVISLAB.NS", "DRREDDY.NS",
-    "CIPLA.NS", "APOLLOHOSP.NS", "COALINDIA.NS", "EICHERMOT.NS", "HEROMOTOCO.NS",
-    "BAJAJ-AUTO.NS", "TATAMOTORS.NS", "TATACONSUM.NS", "TATAPOWER.NS", "VEDL.NS",
-    "INDUSINDBK.NS", "BANKBARODA.NS", "PNB.NS", "CANBK.NS", "IOC.NS",
-    "BPCL.NS", "GAIL.NS", "HAL.NS", "BEL.NS", "BHEL.NS",
-    "SAIL.NS", "PEL.NS", "ADANIPORTS.NS", "ADANIENT.NS", "ADANIGREEN.NS",
-    "ADANITRANS.NS", "AMBUJACEM.NS", "ACC.NS", "DABUR.NS", "MARICO.NS",
-    "GODREJCP.NS", "GODREJPROP.NS", "HAVELLS.NS", "VOLTAS.NS", "WHIRLPOOL.NS",
-    "BLUESTAR.NS", "CROMPTON.NS", "LAURUSLABS.NS", "BIOCON.NS", "LUPIN.NS",
-    "AUROPHARMA.NS", "GLENMARK.NS", "TORNTPHARM.NS", "ABB.NS", "SIEMENS.NS",
-    "BOSCHLTD.NS", "KALYANKJIL.NS", "MPHASIS.NS", "MINDTREE.NS", "LTTS.NS",
-    "COFORGE.NS", "PERSISTENT.NS", "ZFCOMM.NS", "MOTHERSUMI.NS", "ESCORTS.NS",
-    "TVSMOTOR.NS", "ASHOKLEY.NS", "BALKRISIND.NS", "MRF.NS", "CEATLTD.NS",
-    "APOLLOTYRE.NS", "PIDILITIND.NS", "SRTRANSFIN.NS", "CHOLAFIN.NS", "BAJFIN.NS",
-    "MUTHOOTFIN.NS", "LICHSGFIN.NS", "PFC.NS", "RECLTD.NS", "PIRAMAL.NS",
-    "SUNTV.NS", "ZEEL.NS", "PVRINOX.NS", "IDEA.NS", "JIOFIN.NS",
-    "ASTRAL.NS", "BERGEPAINT.NS", "INDIGO.NS", "GMRINFRA.NS", "L&TFH.NS",
-    "RBLBANK.NS", "FEDERALBNK.NS", "IDFCFIRSTB.NS", "BANDHANBNK.NS", "AUBANK.NS",
-    "CSBBANK.NS", "KSCL.NS", "DELTACORP.NS", "JINDALSTEL.NS", "JSWENERGY.NS",
-    "JSPL.NS", "NMDC.NS", "MOIL.NS", "HINDZINC.NS", "GMDCLTD.NS",
-    "GUJGASLTD.NS", "PETRONET.NS", "CASTROLIND.NS", "HINDPETRO.NS", "INDIAMART.NS",
-    "METROPOLIS.NS", "SIS.NS", "KEI.NS", "VGUARD.NS", "SYMPHONY.NS",
-    "VBL.NS", "MCDOWELL-N.NS", "SUNTECK.NS", "PNCINFRA.NS", "HGINFRA.NS",
-    "IRCTC.NS", "RAILTEL.NS", "IRFC.NS", "RVNL.NS", "NBCC.NS",
-    "POWERINDIA.NS", "AIAENG.NS", "KIRLOSBROS.NS", "LTF.NS", "M&MFIN.NS",
-    "RELAXO.NS", "TIMKEN.NS", "SKFINDIA.NS", "GALAXYSURF.NS", "BAYERCROP.NS",
-    "DEEPAKNTR.NS", "GHCL.NS", "JBCHEPHARM.NS", "NATCOPHARM.NS", "NEULANDLAB.NS",
-    "SEQUENT.NS", "WOCKPHARMA.NS", "ZYDUSLIFE.NS", "ALKEM.NS", "CADILAHC.NS",
-    "IPCALAB.NS", "JUBLFOOD.NS", "RADICO.NS", "CCL.NS", "NDTV.NS",
-    "TVTODAY.NS", "NETWORK18.NS", "HATHWAY.NS", "DENORA.NS", "AMBER.NS",
-    "IGL.NS", "MGL.NS", "CNH.NS", "ASHOKA.NS", "IRB.NS"
-]
+# ==================== SECTOR MAP ====================
+def get_sector(ticker):
+    """Stock sector mapping"""
+    sector_map = {
+        "RELIANCE": "OIL_GAS", "TCS": "IT", "HDFCBANK": "BANK", 
+        "INFY": "IT", "HINDUNILVR": "FMCG", "ICICIBANK": "BANK",
+        "ITC": "FMCG", "SBIN": "BANK", "BHARTIARTL": "TELECOM",
+        "KOTAKBANK": "BANK", "HCLTECH": "IT", "WIPRO": "IT",
+        "AXISBANK": "BANK", "LT": "INFRA", "ASIANPAINT": "CHEMICALS",
+        "MARUTI": "AUTO", "SUNPHARMA": "PHARMA", "TITAN": "CONSUMER",
+        "ULTRACEMCO": "CEMENT", "BAJFINANCE": "FINANCE", "NTPC": "POWER",
+        "ONGC": "OIL_GAS", "POWERGRID": "POWER", "M&M": "AUTO",
+        "TATASTEEL": "METALS", "JSWSTEEL": "METALS", "HDFCLIFE": "FINANCE",
+        "SBILIFE": "FINANCE", "TECHM": "IT", "NESTLEIND": "FMCG",
+        "BRITANNIA": "FMCG", "HINDALCO": "METALS", "GRASIM": "CEMENT",
+        "DIVISLAB": "PHARMA", "DRREDDY": "PHARMA", "CIPLA": "PHARMA",
+        "APOLLOHOSP": "HEALTHCARE", "COALINDIA": "MINING", "EICHERMOT": "AUTO",
+        "HEROMOTOCO": "AUTO", "BAJAJ-AUTO": "AUTO", "TATACONSUM": "FMCG",
+        "TATAPOWER": "POWER", "VEDL": "METALS", "INDUSINDBK": "BANK",
+        "BANKBARODA": "BANK", "PNB": "BANK", "CANBK": "BANK",
+        "IOC": "OIL_GAS", "BPCL": "OIL_GAS", "GAIL": "OIL_GAS",
+        "HAL": "DEFENCE", "BEL": "DEFENCE", "BHEL": "INFRA",
+        "SAIL": "METALS", "ADANIPORTS": "INFRA", "ADANIENT": "INFRA",
+        "ADANIGREEN": "POWER", "AMBUJACEM": "CEMENT", "ACC": "CEMENT",
+        "DABUR": "FMCG", "MARICO": "FMCG", "GODREJCP": "FMCG",
+        "GODREJPROP": "REALTY", "HAVELLS": "CONSUMER", "VOLTAS": "CONSUMER",
+        "CROMPTON": "CONSUMER", "LAURUSLABS": "PHARMA", "BIOCON": "PHARMA",
+        "LUPIN": "PHARMA", "AUROPHARMA": "PHARMA", "GLENMARK": "PHARMA",
+        "TORNTPHARM": "PHARMA", "ABB": "INFRA", "SIEMENS": "INFRA",
+        "BOSCHLTD": "AUTO", "KALYANKJIL": "INFRA", "MPHASIS": "IT",
+        "LTTS": "IT", "COFORGE": "IT", "PERSISTENT": "IT",
+        "MOTHERSUMI": "AUTO", "ESCORTS": "AUTO", "TVSMOTOR": "AUTO",
+        "ASHOKLEY": "AUTO", "APOLLOTYRE": "AUTO", "PIDILITIND": "CHEMICALS",
+        "CHOLAFIN": "FINANCE", "MUTHOOTFIN": "FINANCE", "LICHSGFIN": "FINANCE",
+        "PFC": "FINANCE", "RECLTD": "FINANCE", "SUNTV": "MEDIA",
+        "ZEEL": "MEDIA", "PVRINOX": "MEDIA", "IDEA": "TELECOM",
+        "JIOFIN": "FINANCE", "ASTRAL": "CONSUMER", "BERGEPAINT": "CHEMICALS",
+        "INDIGO": "AVIATION", "GMRINFRA": "INFRA", "RBLBANK": "BANK",
+        "FEDERALBNK": "BANK", "IDFCFIRSTB": "BANK", "BANDHANBNK": "BANK",
+        "AUBANK": "BANK", "JINDALSTEL": "METALS", "JSWENERGY": "POWER",
+        "JSPL": "METALS", "NMDC": "METALS", "HINDZINC": "METALS",
+        "PETRONET": "OIL_GAS", "HINDPETRO": "OIL_GAS", "INDIAMART": "CONSUMER",
+        "KEI": "POWER", "VBL": "FMCG", "MCDOWELL-N": "FMCG",
+        "IRCTC": "TOURISM", "IRFC": "FINANCE", "RVNL": "INFRA",
+        "NBCC": "INFRA", "POWERINDIA": "POWER", "LTF": "FINANCE",
+        "M&MFIN": "FINANCE", "DEEPAKNTR": "CHEMICALS", "ZYDUSLIFE": "PHARMA",
+        "ALKEM": "PHARMA", "JUBLFOOD": "FMCG", "RADICO": "FMCG",
+        "IGL": "OIL_GAS", "MGL": "OIL_GAS", "IRB": "INFRA",
+        "TMPV": "AUTO", "LTIM": "IT"
+    }
+    ticker_clean = ticker.replace('.NS', '')
+    return sector_map.get(ticker_clean, "UNKNOWN")
 
-# Remove bad tickers
-BAD_TICKERS = ['AKZO.NS', 'SPICEJET.NS', 'FAIRCHEM.NS', 'NYKA.NS', 'LEMERITZ.NS']
-FNO_210 = [t for t in FNO_210 if t not in BAD_TICKERS]
-FNO_210 = list(dict.fromkeys(FNO_210))
+# ==================== F&O STOCKS ====================
+# Try auto-download first
+FNO_STOCKS = get_fno_stocks_from_nse()
 
-try:
-    from config import TICKERS, START_DATE, END_DATE
-    TICKERS = [t if t.endswith('.NS') else t + '.NS' for t in TICKERS]
-except:
-    TICKERS = FNO_210
-    START_DATE = (datetime.now() - timedelta(days=365)).strftime("%Y-%m-%d")
-    END_DATE = datetime.now().strftime("%Y-%m-%d")
+# Fallback to static list if download fails
+if not FNO_STOCKS:
+    print("⚠️ Using static F&O list (auto-download failed)")
+    FNO_STOCKS = [
+        "RELIANCE.NS", "TCS.NS", "HDFCBANK.NS", "INFY.NS", "HINDUNILVR.NS",
+        "ICICIBANK.NS", "ITC.NS", "SBIN.NS", "BHARTIARTL.NS", "KOTAKBANK.NS",
+        "HCLTECH.NS", "WIPRO.NS", "AXISBANK.NS", "LT.NS", "ASIANPAINT.NS",
+        "MARUTI.NS", "SUNPHARMA.NS", "TITAN.NS", "ULTRACEMCO.NS", "BAJFINANCE.NS",
+        "NTPC.NS", "ONGC.NS", "POWERGRID.NS", "M&M.NS", "TATASTEEL.NS",
+        "JSWSTEEL.NS", "HDFCLIFE.NS", "SBILIFE.NS", "TECHM.NS", "NESTLEIND.NS",
+        "BRITANNIA.NS", "HINDALCO.NS", "GRASIM.NS", "DIVISLAB.NS", "DRREDDY.NS",
+        "CIPLA.NS", "APOLLOHOSP.NS", "COALINDIA.NS", "EICHERMOT.NS", "HEROMOTOCO.NS",
+        "BAJAJ-AUTO.NS", "TMPV.NS", "TATACONSUM.NS", "TATAPOWER.NS", "VEDL.NS",
+        "INDUSINDBK.NS", "BANKBARODA.NS", "PNB.NS", "CANBK.NS", "IOC.NS",
+        "BPCL.NS", "GAIL.NS", "HAL.NS", "BEL.NS", "BHEL.NS",
+        "SAIL.NS", "ADANIPORTS.NS", "ADANIENT.NS", "ADANIGREEN.NS",
+        "AMBUJACEM.NS", "ACC.NS", "DABUR.NS", "MARICO.NS",
+        "GODREJCP.NS", "GODREJPROP.NS", "HAVELLS.NS", "VOLTAS.NS",
+        "CROMPTON.NS", "LAURUSLABS.NS", "BIOCON.NS", "LUPIN.NS",
+        "AUROPHARMA.NS", "GLENMARK.NS", "TORNTPHARM.NS", "ABB.NS", "SIEMENS.NS",
+        "BOSCHLTD.NS", "KALYANKJIL.NS", "MPHASIS.NS", "LTIM.NS",
+        "COFORGE.NS", "PERSISTENT.NS", "MOTHERSON.NS", "ESCORTS.NS",
+        "TVSMOTOR.NS", "ASHOKLEY.NS", "APOLLOTYRE.NS", "PIDILITIND.NS",
+        "CHOLAFIN.NS", "MUTHOOTFIN.NS", "LICHSGFIN.NS", "PFC.NS", "RECLTD.NS",
+        "SUNTV.NS", "IDEA.NS", "JIOFIN.NS",
+        "ASTRAL.NS", "BERGEPAINT.NS", "INDIGO.NS", "GMRINFRA.NS",
+        "RBLBANK.NS", "FEDERALBNK.NS", "IDFCFIRSTB.NS", "BANDHANBNK.NS", "AUBANK.NS",
+        "JINDALSTEL.NS", "JSWENERGY.NS", "JSPL.NS", "NMDC.NS", "HINDZINC.NS",
+        "PETRONET.NS", "HINDPETRO.NS", "KEI.NS",
+        "VBL.NS", "IRCTC.NS", "IRFC.NS", "RVNL.NS", "NBCC.NS",
+        "POWERINDIA.NS", "LTF.NS", "M&MFIN.NS",
+        "DEEPAKNTR.NS", "ZYDUSLIFE.NS", "ALKEM.NS", "JUBLFOOD.NS", "RADICO.NS",
+        "IGL.NS", "MGL.NS", "IRB.NS", "LTIM.NS"
+    ]
 
-try:
-    from sector_map import get_sector
-except ImportError:
-    def get_sector(ticker):
-        return "UNKNOWN"
+TICKERS = list(dict.fromkeys(FNO_STOCKS))
+START_DATE = (datetime.now() - timedelta(days=365)).strftime("%Y-%m-%d")
+END_DATE = datetime.now().strftime("%Y-%m-%d")
 
 # ==================== DATA FETCHING ====================
 def fetch_data_individual(tickers, start_date, end_date):
@@ -372,7 +460,6 @@ def get_position_size(row):
 
 # ==================== GET SIGNAL WITH ACTION1/ACTION2 ====================
 def get_signal(zscore):
-    """Return buy/sell actions for both stocks"""
     if zscore > 1.2:
         return 'SELL', 'BUY'
     elif zscore < -1.2:
@@ -381,7 +468,7 @@ def get_signal(zscore):
         return 'NO TRADE', 'NO TRADE'
 
 # ==================== PAIR ANALYSIS ====================
-def analyze_pair(ticker1, ticker2, close_prices, volume_data, sector_map):
+def analyze_pair(ticker1, ticker2, close_prices, volume_data):
     s1 = close_prices[ticker1]
     s2 = close_prices[ticker2]
     if len(s1) < 100 or len(s2) < 100:
@@ -436,9 +523,9 @@ def analyze_pair(ticker1, ticker2, close_prices, volume_data, sector_map):
             return None
     except:
         return None
-    sector1 = sector_map.get(ticker1, 'Unknown')
-    sector2 = sector_map.get(ticker2, 'Unknown')
-    same_sector = sector1 == sector2 and sector1 != 'Unknown'
+    sector1 = get_sector(ticker1)
+    sector2 = get_sector(ticker2)
+    same_sector = sector1 == sector2 and sector1 != 'UNKNOWN'
     if not same_sector:
         return None
     if len(spread) < ROLLING_WINDOW:
@@ -508,49 +595,37 @@ def analyze_pair(ticker1, ticker2, close_prices, volume_data, sector_map):
 # ==================== MAIN ====================
 def main():
     print("=" * 80)
-    print("🚀 PROFESSIONAL PAIR TRADING SCANNER V14 - WITH ACTION COLUMNS")
+    print("🚀 PROFESSIONAL PAIR TRADING SCANNER V15 - WITH ACTION COLUMNS")
     print("=" * 80)
-    
+
     if USE_MOCK_API:
         print("⚠️  MOCK MODE ACTIVE - No real orders will be placed")
-    
-    print(f"\n📊 Configuration:")
-    print(f"    Total stocks: {len(TICKERS)}")
-    print(f"    Period: {START_DATE} to {END_DATE}")
-    print(f"    Filters: Correlation≥{CORRELATION_THRESHOLD} | Rolling Corr≥{ROLLING_CORR_THRESHOLD}")
-    print(f"             Cointegration≤{COINTEGRATION_THRESHOLD} | Beta {BETA_MIN}-{BETA_MAX}")
-    print(f"             Volatility≤{VOLATILITY_THRESHOLD} | Liquidity≥{LIQUIDITY_THRESHOLD:,}")
-    print(f"             Same Sector | ADF≤{ADF_THRESHOLD} | |Z-Score|>{ZSCORE_THRESHOLD}")
-    
+    print(f"\n📊 Total stocks loaded: {len(TICKERS)}")
+
     print(f"\n📥 Fetching data...")
     close_prices, volume_data = fetch_data_individual(TICKERS, START_DATE, END_DATE)
-    
+
     if close_prices.empty:
         print("❌ No data available")
         return
-    
+
     print(f"\n✅ Loaded {len(close_prices.columns)} stocks")
-    
+
     if len(close_prices.columns) < 2:
         print("❌ Need at least 2 stocks")
         return
-    
-    print(f"\n🏢 Building sector map...")
-    sector_map = {t: get_sector(t) for t in close_prices.columns}
-    sectors = len(set(sector_map.values()))
-    print(f"    ✅ {sectors} sectors found")
-    
+
     tickers = list(close_prices.columns)
     total_pairs = len(tickers) * (len(tickers) - 1) // 2
-    
+
     print(f"\n🔍 Testing {total_pairs:,} pairs...")
     print("    ⏳ This may take 5-10 minutes...")
-    
+
     pairs = [(tickers[i], tickers[j]) for i in range(len(tickers)) for j in range(i+1, len(tickers))]
     results = []
-    
+
     with ThreadPoolExecutor(max_workers=8) as executor:
-        futures = {executor.submit(analyze_pair, t1, t2, close_prices, volume_data, sector_map): (t1, t2) for t1, t2 in pairs}
+        futures = {executor.submit(analyze_pair, t1, t2, close_prices, volume_data): (t1, t2) for t1, t2 in pairs}
         processed = 0
         for future in as_completed(futures):
             result = future.result()
@@ -559,12 +634,12 @@ def main():
             processed += 1
             if processed % 500 == 0 or processed == total_pairs:
                 print(f"    Processed {processed:,}/{total_pairs:,} pairs ({len(results)} found)")
-    
+
     print(f"\n✅ Found {len(results)} qualified pairs")
-    
+
     output_dir = "output"
     os.makedirs(output_dir, exist_ok=True)
-    
+
     all_columns = [
         'Ticker1', 'Ticker2', 'Correlation', 'Rolling_Correlation',
         'Cointegration_PValue', 'Z_Score', 'ZScore_Percentile',
@@ -575,7 +650,7 @@ def main():
         'Expected_Move', 'Expected_Return_Pct', 'Risk_Reward',
         'Sector1', 'Sector2', 'Same_Sector'
     ]
-    
+
     df = pd.DataFrame(results)
     if not df.empty:
         df.to_excel(f"{output_dir}/pair_signals.xlsx", index=False)
@@ -583,15 +658,15 @@ def main():
     else:
         pd.DataFrame(columns=all_columns).to_excel(f"{output_dir}/pair_signals.xlsx", index=False)
         print(f"    ✓ pair_signals.xlsx (0 pairs - empty file created)")
-    
+
     df_same = df[df['Same_Sector'] == True] if not df.empty else pd.DataFrame(columns=all_columns)
     df_same.to_excel(f"{output_dir}/pair_signals_same_sector.xlsx", index=False)
     print(f"    ✓ pair_signals_same_sector.xlsx ({len(df_same):,} pairs)")
-    
+
     df_beta = df[(df['Beta'] >= BETA_MIN) & (df['Beta'] <= BETA_MAX)] if not df.empty else pd.DataFrame(columns=all_columns)
     df_beta.to_excel(f"{output_dir}/pair_signals_beta.xlsx", index=False)
     print(f"    ✓ pair_signals_beta.xlsx ({len(df_beta):,} pairs)")
-    
+
     if not df.empty:
         df_final = df[(df['Same_Sector'] == True) & 
                       (df['Beta'] >= BETA_MIN) & (df['Beta'] <= BETA_MAX) & 
@@ -603,24 +678,20 @@ def main():
                       (abs(df['Rolling_Correlation']) >= ROLLING_CORR_THRESHOLD)]
     else:
         df_final = pd.DataFrame(columns=all_columns)
-    
+
     if not df_final.empty:
-        # Add professional columns
         df_final['MeanReversion_Prob'] = df_final.apply(get_mean_reversion_probability, axis=1)
         df_final['MeanReversion_Rating'] = df_final.apply(get_mean_reversion_rating, axis=1)
         df_final['Position_Size'] = df_final.apply(get_position_size, axis=1)
         df_final['FinalScore'] = df_final.apply(calculate_final_score, axis=1)
         df_final['Trade_Quality'] = df_final.apply(get_trade_quality, axis=1)
-        
-        # ========== ADD ACTION1 AND ACTION2 COLUMNS ==========
+
         df_final[['Action1', 'Action2']] = df_final['Z_Score'].apply(
             lambda z: pd.Series(get_signal(z))
         )
-        
-        # Sort
+
         df_final = df_final.sort_values(by=['FinalScore', 'Z_Score', 'Cointegration_PValue'], ascending=[False, False, True])
-        
-        # Reorder columns with Action1 and Action2 at front
+
         final_columns = [
             'Ticker1', 'Action1', 'Ticker2', 'Action2', 'Z_Score',
             'Trade_Quality', 'MeanReversion_Rating', 'MeanReversion_Prob',
@@ -635,20 +706,18 @@ def main():
             'Sector1', 'Sector2', 'Same_Sector'
         ]
         df_final = df_final[final_columns]
-        
+
         df_final.to_excel(f"{output_dir}/pair_signals_final.xlsx", index=False)
         print(f"    ✓ pair_signals_final.xlsx ({len(df_final):,} pairs)")
-        
-        # TOP 10
+
         quality_rank = {'A+': 5, 'A': 4, 'B+': 3, 'B': 2, 'C': 1}
         df_final['Trade_Quality_Score'] = df_final['Trade_Quality'].map(quality_rank)
         df_top10 = df_final.nlargest(10, ['Trade_Quality_Score', 'FinalScore', 'MeanReversion_Prob'])
         df_top10 = df_top10.drop(columns=['Trade_Quality_Score'])
         df_top10.to_excel(f"{output_dir}/pair_signals_top10.xlsx", index=False)
         print(f"    ✓ pair_signals_top10.xlsx ({len(df_top10)} best opportunities)")
-        
+
     else:
-        # Empty files
         empty_final_columns = [
             'Ticker1', 'Action1', 'Ticker2', 'Action2', 'Z_Score',
             'Trade_Quality', 'MeanReversion_Rating', 'MeanReversion_Prob',
@@ -667,22 +736,21 @@ def main():
         print(f"    ✓ pair_signals_final.xlsx (0 pairs - empty file created)")
         empty_df.to_excel(f"{output_dir}/pair_signals_top10.xlsx", index=False)
         print(f"    ✓ pair_signals_top10.xlsx (0 pairs - empty file created)")
-    
+
     print(f"\n🗜️ Creating ZIP...")
     with zipfile.ZipFile("pair_signals.zip", 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as z:
         for f in os.listdir(output_dir):
             if f.endswith('.xlsx'):
                 z.write(os.path.join(output_dir, f), f)
     print(f"    ✅ pair_signals.zip created")
-    print(f"    ✅ Excel files preserved in {output_dir}/ folder")
-    
+
     print("\n" + "=" * 80)
     print("✅ SCAN COMPLETE!")
     print(f"    Stocks analyzed: {len(close_prices.columns)}")
     print(f"    Pairs tested: {total_pairs:,}")
     print(f"    Qualified pairs: {len(results):,}")
     print(f"    FINAL TRADING PAIRS: {len(df_final) if not df_final.empty else 0:,}")
-    
+
     if not df_final.empty and len(df_final) > 0:
         print("\n📈 TOP 5 PAIRS BY FINAL SCORE:")
         top = df_final.nlargest(5, ['FinalScore', 'Z_Score'])[
@@ -692,8 +760,8 @@ def main():
         for _, row in top.iterrows():
             print(f"    {row['Ticker1']:15} {row['Action1']:4} {row['Ticker2']:15} {row['Action2']:4} | Quality={row['Trade_Quality']} | Score={row['FinalScore']:.1f}")
     else:
-        print("\n💡 No final pairs found. Try lowering thresholds further.")
-    
+        print("\n💡 No final pairs found. Try lowering thresholds.")
+
     print("\n📁 Output Files Saved:")
     print("    - output/pair_signals.xlsx")
     print("    - output/pair_signals_same_sector.xlsx")
