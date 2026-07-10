@@ -17,6 +17,7 @@ import yfinance as yf
 from datetime import datetime, timedelta
 from statsmodels.tsa.stattools import coint
 import statsmodels.api as sm
+import os  # ← આ લાઇન ઉમેરાઈ
 import warnings
 warnings.filterwarnings('ignore')
 
@@ -114,7 +115,6 @@ TICKERS = [
 
 # ==================== BACKTEST FUNCTIONS ====================
 def fetch_data(tickers, start_date, end_date):
-    """Fetch historical data for all tickers"""
     print(f"📥 Downloading data from {start_date} to {end_date}...")
     close_data = {}
     total = len(tickers)
@@ -133,86 +133,78 @@ def fetch_data(tickers, start_date, end_date):
     return pd.DataFrame(close_data).dropna()
 
 def find_pairs(close_prices):
-    """Find all qualified pairs"""
     print("🔍 Finding pairs...")
     results = []
     tickers = list(close_prices.columns)
     total = len(tickers) * (len(tickers) - 1) // 2
     processed = 0
-
+    
     for i in range(len(tickers)):
         for j in range(i+1, len(tickers)):
             s1 = tickers[i]
             s2 = tickers[j]
             processed += 1
-
+            
             if processed % 1000 == 0:
                 print(f"    Processed {processed}/{total} pairs ({len(results)} found)")
-
-            # Get price series
+            
             p1 = close_prices[s1]
             p2 = close_prices[s2]
-
+            
             if len(p1) < 100 or len(p2) < 100:
                 continue
-
-            # Correlation
+            
             ret1 = p1.pct_change().dropna()
             ret2 = p2.pct_change().dropna()
             if len(ret1) < 50 or len(ret2) < 50:
                 continue
-
+            
             corr = ret1.corr(ret2)
             if pd.isna(corr) or abs(corr) < CORRELATION_THRESHOLD:
                 continue
-
-            # Sector filter
+            
             sector1 = get_sector(s1 + ".NS")
             sector2 = get_sector(s2 + ".NS")
             if sector1 != sector2:
                 continue
-
-            # Cointegration
+            
             try:
                 _, p_value, _ = coint(p1, p2)
                 if p_value > COINTEGRATION_THRESHOLD:
                     continue
             except:
                 continue
-
-            # Beta
+            
             try:
                 X = sm.add_constant(p1)
                 model = sm.OLS(p2, X).fit()
                 beta = model.params.iloc[1] if len(model.params) > 1 else 1.0
             except:
                 beta, alpha = np.polyfit(p1.values, p2.values, 1)
-
+            
             if beta < BETA_MIN or beta > BETA_MAX:
                 continue
-
-            # Spread and Z-Score
+            
             spread = p1 - beta * p2
             rolling_mean = spread.rolling(ROLLING_WINDOW).mean()
             rolling_std = spread.rolling(ROLLING_WINDOW).std()
-
+            
             if len(rolling_mean) < ROLLING_WINDOW:
                 continue
-
+            
             last_mean = rolling_mean.iloc[-1]
             last_std = rolling_std.iloc[-1]
             if pd.isna(last_mean) or pd.isna(last_std) or last_std == 0:
                 continue
-
+            
             zscore = (spread.iloc[-1] - last_mean) / last_std
             if abs(zscore) < ZSCORE_THRESHOLD:
                 continue
-
-            # Volatility
+            
             vol = ret1.std() * np.sqrt(252)
             if vol > VOLATILITY_THRESHOLD:
                 continue
-
+            
             results.append({
                 'Stock1': s1, 'Stock2': s2,
                 'Sector': sector1,
@@ -222,42 +214,33 @@ def find_pairs(close_prices):
                 'ZScore': round(zscore, 2),
                 'Volatility': round(vol, 4)
             })
-
+    
     print(f"    ✅ Found {len(results)} pairs")
     return pd.DataFrame(results)
 
-def backtest_pair(pair_row, close_prices, entry_z=2.0, exit_z=0.5, stop_loss=3.0):
-    """
-    Backtest a single pair.
-    Returns trade log with P&L.
-    """
+def backtest_pair(pair_row, close_prices, entry_z=1.2, exit_z=0.3, stop_loss=3.0):
     s1 = pair_row['Stock1']
     s2 = pair_row['Stock2']
     beta = pair_row['Beta']
-
+    
     p1 = close_prices[s1]
     p2 = close_prices[s2]
-
-    # Spread
+    
     spread = p1 - beta * p2
-
-    # Z-Score over rolling window
     rolling_mean = spread.rolling(ROLLING_WINDOW).mean()
     rolling_std = spread.rolling(ROLLING_WINDOW).std()
     zscore = (spread - rolling_mean) / rolling_std
-
-    # Entry signal: zscore > entry_z (short spread) or zscore < -entry_z (long spread)
+    
     trades = []
     in_position = False
     entry_price = 0
     entry_spread = 0
     entry_idx = None
-    position_type = None  # 'long' or 'short'
-
+    position_type = None
+    
     for i in range(ROLLING_WINDOW, len(spread) - 1):
         if not in_position:
             if zscore.iloc[i] > entry_z:
-                # Short spread: Sell Stock1, Buy Stock2
                 in_position = True
                 position_type = 'short'
                 entry_price = spread.iloc[i]
@@ -265,7 +248,6 @@ def backtest_pair(pair_row, close_prices, entry_z=2.0, exit_z=0.5, stop_loss=3.0
                 entry_idx = spread.index[i]
                 continue
             elif zscore.iloc[i] < -entry_z:
-                # Long spread: Buy Stock1, Sell Stock2
                 in_position = True
                 position_type = 'long'
                 entry_price = spread.iloc[i]
@@ -273,16 +255,13 @@ def backtest_pair(pair_row, close_prices, entry_z=2.0, exit_z=0.5, stop_loss=3.0
                 entry_idx = spread.index[i]
                 continue
         else:
-            # Check exit conditions
             if abs(zscore.iloc[i]) < exit_z:
-                # Exit at mean reversion
                 exit_price = spread.iloc[i]
                 exit_idx = spread.index[i]
                 if position_type == 'short':
-                    profit = entry_price - exit_price  # Short: price down = profit
-                else:  # long
+                    profit = entry_price - exit_price
+                else:
                     profit = exit_price - entry_price
-
                 trades.append({
                     'Entry_Date': entry_idx,
                     'Exit_Date': exit_idx,
@@ -294,8 +273,7 @@ def backtest_pair(pair_row, close_prices, entry_z=2.0, exit_z=0.5, stop_loss=3.0
                 })
                 in_position = False
                 continue
-
-            # Stop Loss: if spread moves against us by 3*std
+            
             current_std = rolling_std.iloc[i]
             if position_type == 'short':
                 if spread.iloc[i] > entry_price + (stop_loss * current_std):
@@ -314,7 +292,7 @@ def backtest_pair(pair_row, close_prices, entry_z=2.0, exit_z=0.5, stop_loss=3.0
                     })
                     in_position = False
                     continue
-            else:  # long
+            else:
                 if spread.iloc[i] < entry_price - (stop_loss * current_std):
                     exit_price = spread.iloc[i]
                     exit_idx = spread.index[i]
@@ -331,8 +309,7 @@ def backtest_pair(pair_row, close_prices, entry_z=2.0, exit_z=0.5, stop_loss=3.0
                     })
                     in_position = False
                     continue
-
-            # Time based exit: if held more than 60 days
+            
             if (spread.index[i] - entry_idx).days > 60:
                 exit_price = spread.iloc[i]
                 exit_idx = spread.index[i]
@@ -351,53 +328,48 @@ def backtest_pair(pair_row, close_prices, entry_z=2.0, exit_z=0.5, stop_loss=3.0
                     'Exit_Reason': 'Time Limit'
                 })
                 in_position = False
-
+    
     return pd.DataFrame(trades) if trades else None
 
 def run_backtest():
-    """Main backtest function"""
     print("=" * 80)
     print("📊 PAIR TRADING BACKTESTER V1")
     print("=" * 80)
-
-    # Fetch 2 years of data
+    
     end_date = datetime.now().strftime("%Y-%m-%d")
-    start_date = (datetime.now() - timedelta(days=730)).strftime("%Y-%m-%d")  # 2 years
-
+    start_date = (datetime.now() - timedelta(days=730)).strftime("%Y-%m-%d")
+    
     close_prices = fetch_data(TICKERS, start_date, end_date)
-
+    
     if close_prices.empty:
         print("❌ No data available")
         return
-
-    # Find pairs
+    
     pairs = find_pairs(close_prices)
-
+    
     if pairs.empty:
         print("❌ No pairs found")
         return
-
+    
     print(f"\n✅ Found {len(pairs)} pairs for backtesting")
-
-    # Backtest each pair
+    
     all_trades = []
     results = []
-
+    
     print("\n💼 Running backtest...")
     for idx, row in pairs.iterrows():
         trades = backtest_pair(row, close_prices)
         if trades is not None and not trades.empty:
             trades['Pair'] = f"{row['Stock1']} - {row['Stock2']}"
             all_trades.append(trades)
-
-            # Summary statistics
+            
             profits = trades['Profit']
             win_rate = (profits > 0).sum() / len(profits) * 100
             total_profit = profits.sum()
             avg_profit = profits.mean()
             max_profit = profits.max()
             max_loss = profits.min()
-
+            
             results.append({
                 'Pair': f"{row['Stock1']} - {row['Stock2']}",
                 'Sector': row['Sector'],
@@ -410,19 +382,16 @@ def run_backtest():
                 'Max_Profit': round(max_profit, 4),
                 'Max_Loss': round(max_loss, 4)
             })
-
+    
     if not all_trades:
         print("❌ No trades generated")
         return
-
-    # Combine all trades
+    
     all_trades_df = pd.concat(all_trades, ignore_index=True)
-
-    # Summary DataFrame
+    
     summary_df = pd.DataFrame(results)
     summary_df = summary_df.sort_values('Total_Profit', ascending=False)
-
-    # Overall metrics
+    
     total_trades = len(all_trades_df)
     win_rate = (all_trades_df['Profit'] > 0).sum() / total_trades * 100
     total_pnl = all_trades_df['Profit'].sum()
@@ -432,18 +401,16 @@ def run_backtest():
     avg_win = winning_trades['Profit'].mean() if not winning_trades.empty else 0
     losing_trades = all_trades_df[all_trades_df['Profit'] < 0]
     avg_loss = losing_trades['Profit'].mean() if not losing_trades.empty else 0
-
-    # Sharpe Ratio
+    
     if all_trades_df['Profit'].std() > 0:
         sharpe = (all_trades_df['Profit'].mean() / all_trades_df['Profit'].std()) * np.sqrt(252)
     else:
         sharpe = 0
-
-    # ==================== OUTPUT ====================
+    
     print("\n" + "=" * 80)
     print("📊 BACKTEST RESULTS")
     print("=" * 80)
-
+    
     print(f"""
 📈 OVERALL METRICS:
     Total Trades      : {total_trades}
@@ -457,25 +424,21 @@ def run_backtest():
     Sharpe Ratio      : {sharpe:.2f}
     Max Drawdown      : ₹{max_drawdown:.2f}
 """)
-
-    # Top 5 pairs
+    
     print("🏆 TOP 5 PAIRS BY P&L:")
     print("=" * 80)
     print(summary_df[['Pair', 'Sector', 'Trades', 'Win_Rate', 'Total_Profit', 'Avg_Profit']].head(5).to_string(index=False))
-
+    
     print("\n" + "=" * 80)
-
-    # ==================== SAVE RESULTS ====================
+    
     os.makedirs("output", exist_ok=True)
-
-    # Save summary
+    
     summary_df.to_excel("output/backtest_summary.xlsx", index=False)
     print("✅ Saved: output/backtest_summary.xlsx")
-
-    # Save all trades
+    
     all_trades_df.to_excel("output/backtest_trades.xlsx", index=False)
     print("✅ Saved: output/backtest_trades.xlsx")
-
+    
     print("\n✅ Backtest complete!")
     print("=" * 80)
 
