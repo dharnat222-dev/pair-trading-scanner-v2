@@ -1,14 +1,11 @@
 """
 Professional Pair Trading Scanner V16 - WITH ACTION1/ACTION2 COLUMNS
 ====================================================================
-Features:
-- Auto-download latest F&O stocks from NSE (with proper column handling)
+- Auto-download latest F&O stocks from NSE (supports TckrSymb column)
 - Fallback to static list if download fails
-- Angel One SmartAPI integration (Mock/Real)
 - Full pair analysis with 10+ filters
 - Action1/Action2 columns for BUY/SELL
 - GitHub Actions ready with Excel exports
-- ZIP compression for artifacts
 """
 
 import pandas as pd
@@ -130,25 +127,23 @@ def get_sector(ticker):
         "LUPIN": "PHARMA", "AUROPHARMA": "PHARMA", "GLENMARK": "PHARMA",
         "TORNTPHARM": "PHARMA", "ABB": "INFRA", "SIEMENS": "INFRA",
         "BOSCHLTD": "AUTO", "KALYANKJIL": "INFRA", "MPHASIS": "IT",
-        "LTTS": "IT", "COFORGE": "IT", "PERSISTENT": "IT",
-        "MOTHERSUMI": "AUTO", "ESCORTS": "AUTO", "TVSMOTOR": "AUTO",
-        "ASHOKLEY": "AUTO", "APOLLOTYRE": "AUTO", "PIDILITIND": "CHEMICALS",
+        "COFORGE": "IT", "PERSISTENT": "IT", "MOTHERSON": "AUTO",
+        "ESCORTS": "AUTO", "TVSMOTOR": "AUTO", "ASHOKLEY": "AUTO",
+        "APOLLOTYRE": "AUTO", "PIDILITIND": "CHEMICALS",
         "CHOLAFIN": "FINANCE", "MUTHOOTFIN": "FINANCE", "LICHSGFIN": "FINANCE",
         "PFC": "FINANCE", "RECLTD": "FINANCE", "SUNTV": "MEDIA",
-        "ZEEL": "MEDIA", "PVRINOX": "MEDIA", "IDEA": "TELECOM",
-        "JIOFIN": "FINANCE", "ASTRAL": "CONSUMER", "BERGEPAINT": "CHEMICALS",
-        "INDIGO": "AVIATION", "GMRINFRA": "INFRA", "RBLBANK": "BANK",
-        "FEDERALBNK": "BANK", "IDFCFIRSTB": "BANK", "BANDHANBNK": "BANK",
-        "AUBANK": "BANK", "JINDALSTEL": "METALS", "JSWENERGY": "POWER",
-        "JSPL": "METALS", "NMDC": "METALS", "HINDZINC": "METALS",
+        "IDEA": "TELECOM", "JIOFIN": "FINANCE", "ASTRAL": "CONSUMER",
+        "BERGEPAINT": "CHEMICALS", "INDIGO": "AVIATION",
+        "RBLBANK": "BANK", "FEDERALBNK": "BANK", "IDFCFIRSTB": "BANK",
+        "BANDHANBNK": "BANK", "AUBANK": "BANK", "JINDALSTEL": "METALS",
+        "JSWENERGY": "POWER", "NMDC": "METALS", "HINDZINC": "METALS",
         "PETRONET": "OIL_GAS", "HINDPETRO": "OIL_GAS", "INDIAMART": "CONSUMER",
-        "KEI": "POWER", "VBL": "FMCG", "MCDOWELL-N": "FMCG",
-        "IRCTC": "TOURISM", "IRFC": "FINANCE", "RVNL": "INFRA",
-        "NBCC": "INFRA", "POWERINDIA": "POWER", "LTF": "FINANCE",
-        "M&MFIN": "FINANCE", "DEEPAKNTR": "CHEMICALS", "ZYDUSLIFE": "PHARMA",
-        "ALKEM": "PHARMA", "JUBLFOOD": "FMCG", "RADICO": "FMCG",
-        "IGL": "OIL_GAS", "MGL": "OIL_GAS", "IRB": "INFRA",
-        "TMPV": "AUTO", "LTIM": "IT"
+        "KEI": "POWER", "VBL": "FMCG", "IRCTC": "TOURISM", "IRFC": "FINANCE",
+        "RVNL": "INFRA", "NBCC": "INFRA", "POWERINDIA": "POWER",
+        "LTF": "FINANCE", "M&MFIN": "FINANCE", "DEEPAKNTR": "CHEMICALS",
+        "ZYDUSLIFE": "PHARMA", "ALKEM": "PHARMA", "JUBLFOOD": "FMCG",
+        "RADICO": "FMCG", "IGL": "OIL_GAS", "MGL": "OIL_GAS", "IRB": "INFRA",
+        "TMPV": "AUTO"
     }
     ticker_clean = ticker.replace('.NS', '')
     return sector_map.get(ticker_clean, "UNKNOWN")
@@ -163,52 +158,72 @@ def get_fno_stocks_from_nse():
         "Accept-Encoding": "gzip, deflate, br",
     }
     
+    # Try multiple URL formats
     for days_back in range(0, 10):
         date = datetime.now() - timedelta(days=days_back)
         date_str = date.strftime("%Y%m%d")
-        url = f"https://nsearchives.nseindia.com/content/fo/BhavCopy_NSE_FO_0_0_0_{date_str}_F_0000.csv.zip"
+        urls = [
+            f"https://nsearchives.nseindia.com/content/fo/BhavCopy_NSE_FO_0_0_0_{date_str}_F_0000.csv.zip",
+            f"https://nsearchives.nseindia.com/content/fo/BhavCopy_NSE_FO_0_0_0_{date_str}.csv.zip",
+        ]
         
-        try:
-            response = requests.get(url, headers=headers, timeout=30)
-            if response.status_code == 200:
-                print(f"✅ Downloaded F&O data for {date_str}")
-                with zipfile.ZipFile(io.BytesIO(response.content)) as z:
-                    csv_file = z.namelist()[0]
-                    with z.open(csv_file) as f:
-                        df = pd.read_csv(f)
-                
-                # Find the correct symbol column
-                symbol_col = None
-                for col in df.columns:
-                    if col.strip().upper() in ['SYMBOL', 'SYMBOL ', 'Symbol', 'SYMB']:
-                        symbol_col = col
-                        break
-                
-                if symbol_col is None:
-                    print(f"⚠️ No symbol column found. Columns: {df.columns.tolist()}")
-                    # Use first column as fallback
-                    stocks = df.iloc[:, 0].unique().tolist()
-                else:
+        for url in urls:
+            try:
+                response = requests.get(url, headers=headers, timeout=30)
+                if response.status_code == 200:
+                    print(f"✅ Downloaded from: {url}")
+                    with zipfile.ZipFile(io.BytesIO(response.content)) as z:
+                        csv_file = z.namelist()[0]
+                        with z.open(csv_file) as f:
+                            df = pd.read_csv(f)
+                    
+                    # Find symbol column (NSE uses 'TckrSymb' in new format)
+                    symbol_col = None
+                    for col in df.columns:
+                        col_clean = col.strip().upper()
+                        if col_clean in ['SYMBOL', 'SYMB', 'TCKRSYMB', 'TCKRSYMBOL', 'TICKER', 'TCKRSYMB ']:
+                            symbol_col = col
+                            break
+                    
+                    if symbol_col is None:
+                        for col in df.columns:
+                            if 'symb' in col.lower():
+                                symbol_col = col
+                                break
+                    
+                    if symbol_col is None:
+                        symbol_col = df.columns[0]
+                    
+                    print(f"✅ Using symbol column: {symbol_col}")
+                    
+                    # Get unique symbols
                     stocks = df[symbol_col].unique().tolist()
-                
-                # Filter only EQ (Equity) instruments
-                if 'INSTRUMENT' in df.columns:
-                    eq_stocks = df[df['INSTRUMENT'] == 'EQ'][symbol_col].unique().tolist()
-                    if eq_stocks:
-                        stocks = eq_stocks
-                elif 'INSTRUMENT ' in df.columns:
-                    eq_stocks = df[df['INSTRUMENT '] == 'EQ'][symbol_col].unique().tolist()
-                    if eq_stocks:
-                        stocks = eq_stocks
-                
-                # Clean and add .NS suffix
-                stocks_with_ns = [str(s).strip() + ".NS" for s in stocks if not pd.isna(s) and str(s).strip()]
-                print(f"📊 Found {len(stocks_with_ns)} F&O stocks from NSE")
-                return stocks_with_ns
-                
-        except Exception as e:
-            print(f"⚠️ No data for {date_str}: {e}")
-            continue
+                    
+                    # Filter for Equity if possible
+                    if 'FinInstrmTp' in df.columns:
+                        eq_stocks = df[df['FinInstrmTp'] == 'EQ'][symbol_col].unique().tolist()
+                        if eq_stocks:
+                            stocks = eq_stocks
+                    elif 'INSTRUMENT' in df.columns:
+                        eq_stocks = df[df['INSTRUMENT'] == 'EQ'][symbol_col].unique().tolist()
+                        if eq_stocks:
+                            stocks = eq_stocks
+                    
+                    # Clean and add .NS suffix
+                    stocks_with_ns = []
+                    for s in stocks:
+                        if pd.isna(s):
+                            continue
+                        s_str = str(s).strip()
+                        if s_str and not s_str.isdigit() and not s_str.startswith(' '):
+                            stocks_with_ns.append(s_str + ".NS")
+                    
+                    if len(stocks_with_ns) > 10:
+                        print(f"📊 Found {len(stocks_with_ns)} F&O stocks from NSE")
+                        return stocks_with_ns
+                    
+            except Exception as e:
+                continue
     
     print("❌ Could not download from NSE, using fallback")
     return []
@@ -231,33 +246,32 @@ STATIC_FNO_STOCKS = [
     "GODREJCP.NS", "GODREJPROP.NS", "HAVELLS.NS", "VOLTAS.NS",
     "CROMPTON.NS", "LAURUSLABS.NS", "BIOCON.NS", "LUPIN.NS",
     "AUROPHARMA.NS", "GLENMARK.NS", "TORNTPHARM.NS", "ABB.NS", "SIEMENS.NS",
-    "BOSCHLTD.NS", "KALYANKJIL.NS", "MPHASIS.NS", "LTIM.NS",
-    "COFORGE.NS", "PERSISTENT.NS", "MOTHERSON.NS", "ESCORTS.NS",
-    "TVSMOTOR.NS", "ASHOKLEY.NS", "APOLLOTYRE.NS", "PIDILITIND.NS",
+    "BOSCHLTD.NS", "KALYANKJIL.NS", "MPHASIS.NS", "COFORGE.NS",
+    "PERSISTENT.NS", "MOTHERSON.NS", "ESCORTS.NS", "TVSMOTOR.NS",
+    "ASHOKLEY.NS", "APOLLOTYRE.NS", "PIDILITIND.NS",
     "CHOLAFIN.NS", "MUTHOOTFIN.NS", "LICHSGFIN.NS", "PFC.NS", "RECLTD.NS",
-    "SUNTV.NS", "IDEA.NS", "JIOFIN.NS",
-    "ASTRAL.NS", "BERGEPAINT.NS", "INDIGO.NS", "GMRINFRA.NS",
-    "RBLBANK.NS", "FEDERALBNK.NS", "IDFCFIRSTB.NS", "BANDHANBNK.NS", "AUBANK.NS",
-    "JINDALSTEL.NS", "JSWENERGY.NS", "JSPL.NS", "NMDC.NS", "HINDZINC.NS",
-    "PETRONET.NS", "HINDPETRO.NS", "KEI.NS",
-    "VBL.NS", "IRCTC.NS", "IRFC.NS", "RVNL.NS", "NBCC.NS",
-    "POWERINDIA.NS", "LTF.NS", "M&MFIN.NS",
-    "DEEPAKNTR.NS", "ZYDUSLIFE.NS", "ALKEM.NS", "JUBLFOOD.NS", "RADICO.NS",
-    "IGL.NS", "MGL.NS", "IRB.NS"
+    "SUNTV.NS", "IDEA.NS", "JIOFIN.NS", "ASTRAL.NS",
+    "BERGEPAINT.NS", "INDIGO.NS", "RBLBANK.NS", "FEDERALBNK.NS",
+    "IDFCFIRSTB.NS", "BANDHANBNK.NS", "AUBANK.NS", "JINDALSTEL.NS",
+    "JSWENERGY.NS", "NMDC.NS", "HINDZINC.NS", "PETRONET.NS",
+    "HINDPETRO.NS", "KEI.NS", "VBL.NS", "IRCTC.NS", "IRFC.NS",
+    "RVNL.NS", "NBCC.NS", "POWERINDIA.NS", "LTF.NS", "M&MFIN.NS",
+    "DEEPAKNTR.NS", "ZYDUSLIFE.NS", "ALKEM.NS", "JUBLFOOD.NS",
+    "RADICO.NS", "IGL.NS", "MGL.NS", "IRB.NS"
 ]
 
 # ==================== LOAD STOCKS ====================
 # Try auto-download first
 FNO_STOCKS = get_fno_stocks_from_nse()
 
-# Fallback to static list if download fails
-if not FNO_STOCKS:
-    print("⚠️ Using static F&O list (auto-download failed)")
+# Fallback to static list if download fails or returns too few stocks
+if not FNO_STOCKS or len(FNO_STOCKS) < 50:
+    print("⚠️ Using static F&O list (auto-download failed or returned too few stocks)")
     FNO_STOCKS = STATIC_FNO_STOCKS
 
 # Remove bad tickers
 BAD_TICKERS = ['LTIM.NS', 'GMRINFRA.NS', 'JSPL.NS', 'WHIRLPOOL.NS', 
-               'GALAXYSURF.NS', 'BAYERCROP.NS', 'CSBBANK.NS']
+               'GALAXYSURF.NS', 'BAYERCROP.NS', 'CSBBANK.NS', '2026-07-09.NS']
 FNO_STOCKS = [s for s in FNO_STOCKS if s not in BAD_TICKERS]
 
 # Remove duplicates and sort
