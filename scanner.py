@@ -1,8 +1,9 @@
 """
-Professional Pair Trading Scanner V15 - WITH ACTION1/ACTION2 COLUMNS
+Professional Pair Trading Scanner V16 - WITH ACTION1/ACTION2 COLUMNS
 ====================================================================
 Features:
-- Auto-download latest F&O stocks from NSE
+- Auto-download latest F&O stocks from NSE (with proper column handling)
+- Fallback to static list if download fails
 - Angel One SmartAPI integration (Mock/Real)
 - Full pair analysis with 10+ filters
 - Action1/Action2 columns for BUY/SELL
@@ -99,48 +100,6 @@ else:
             def searchScrip(self, exchange, symbol):
                 return {'data': [{'symbol': symbol, 'token': 'mock'}]}
 
-# ==================== AUTO-DOWNLOAD F&O STOCKS FROM NSE ====================
-def get_fno_stocks_from_nse():
-    """NSE પાસેથી લેટેસ્ટ F&O સ્ટોક્સ ડાઉનલોડ કરો"""
-    print("📥 Downloading latest F&O stock list from NSE...")
-    
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-        "Accept-Encoding": "gzip, deflate, br",
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-    }
-    
-    for days_back in range(0, 10):
-        date = datetime.now() - timedelta(days=days_back)
-        date_str = date.strftime("%Y%m%d")
-        url = f"https://nsearchives.nseindia.com/content/fo/BhavCopy_NSE_FO_0_0_0_{date_str}_F_0000.csv.zip"
-        
-        try:
-            response = requests.get(url, headers=headers, timeout=30)
-            if response.status_code == 200:
-                print(f"✅ Downloaded F&O data for {date_str}")
-                with zipfile.ZipFile(io.BytesIO(response.content)) as z:
-                    csv_file = z.namelist()[0]
-                    with z.open(csv_file) as f:
-                        df = pd.read_csv(f)
-                
-                stocks = df['SYMBOL'].unique().tolist()
-                if 'INSTRUMENT' in df.columns:
-                    eq_stocks = df[df['INSTRUMENT'] == 'EQ']['SYMBOL'].unique().tolist()
-                    if eq_stocks:
-                        stocks = eq_stocks
-                
-                stocks_with_ns = [s + ".NS" for s in stocks if not pd.isna(s)]
-                print(f"📊 Found {len(stocks_with_ns)} F&O stocks from NSE")
-                return stocks_with_ns
-                
-        except Exception as e:
-            print(f"⚠️ No data for {date_str}: {e}")
-            continue
-    
-    print("❌ Could not download from NSE, using fallback")
-    return []
-
 # ==================== SECTOR MAP ====================
 def get_sector(ticker):
     """Stock sector mapping"""
@@ -194,48 +153,119 @@ def get_sector(ticker):
     ticker_clean = ticker.replace('.NS', '')
     return sector_map.get(ticker_clean, "UNKNOWN")
 
-# ==================== F&O STOCKS ====================
+# ==================== AUTO-DOWNLOAD F&O STOCKS FROM NSE ====================
+def get_fno_stocks_from_nse():
+    """NSE પાસેથી લેટેસ્ટ F&O સ્ટોક્સ ડાઉનલોડ કરો"""
+    print("📥 Downloading latest F&O stock list from NSE...")
+    
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Accept-Encoding": "gzip, deflate, br",
+    }
+    
+    for days_back in range(0, 10):
+        date = datetime.now() - timedelta(days=days_back)
+        date_str = date.strftime("%Y%m%d")
+        url = f"https://nsearchives.nseindia.com/content/fo/BhavCopy_NSE_FO_0_0_0_{date_str}_F_0000.csv.zip"
+        
+        try:
+            response = requests.get(url, headers=headers, timeout=30)
+            if response.status_code == 200:
+                print(f"✅ Downloaded F&O data for {date_str}")
+                with zipfile.ZipFile(io.BytesIO(response.content)) as z:
+                    csv_file = z.namelist()[0]
+                    with z.open(csv_file) as f:
+                        df = pd.read_csv(f)
+                
+                # Find the correct symbol column
+                symbol_col = None
+                for col in df.columns:
+                    if col.strip().upper() in ['SYMBOL', 'SYMBOL ', 'Symbol', 'SYMB']:
+                        symbol_col = col
+                        break
+                
+                if symbol_col is None:
+                    print(f"⚠️ No symbol column found. Columns: {df.columns.tolist()}")
+                    # Use first column as fallback
+                    stocks = df.iloc[:, 0].unique().tolist()
+                else:
+                    stocks = df[symbol_col].unique().tolist()
+                
+                # Filter only EQ (Equity) instruments
+                if 'INSTRUMENT' in df.columns:
+                    eq_stocks = df[df['INSTRUMENT'] == 'EQ'][symbol_col].unique().tolist()
+                    if eq_stocks:
+                        stocks = eq_stocks
+                elif 'INSTRUMENT ' in df.columns:
+                    eq_stocks = df[df['INSTRUMENT '] == 'EQ'][symbol_col].unique().tolist()
+                    if eq_stocks:
+                        stocks = eq_stocks
+                
+                # Clean and add .NS suffix
+                stocks_with_ns = [str(s).strip() + ".NS" for s in stocks if not pd.isna(s) and str(s).strip()]
+                print(f"📊 Found {len(stocks_with_ns)} F&O stocks from NSE")
+                return stocks_with_ns
+                
+        except Exception as e:
+            print(f"⚠️ No data for {date_str}: {e}")
+            continue
+    
+    print("❌ Could not download from NSE, using fallback")
+    return []
+
+# ==================== STATIC F&O LIST (FALLBACK) ====================
+STATIC_FNO_STOCKS = [
+    "RELIANCE.NS", "TCS.NS", "HDFCBANK.NS", "INFY.NS", "HINDUNILVR.NS",
+    "ICICIBANK.NS", "ITC.NS", "SBIN.NS", "BHARTIARTL.NS", "KOTAKBANK.NS",
+    "HCLTECH.NS", "WIPRO.NS", "AXISBANK.NS", "LT.NS", "ASIANPAINT.NS",
+    "MARUTI.NS", "SUNPHARMA.NS", "TITAN.NS", "ULTRACEMCO.NS", "BAJFINANCE.NS",
+    "NTPC.NS", "ONGC.NS", "POWERGRID.NS", "M&M.NS", "TATASTEEL.NS",
+    "JSWSTEEL.NS", "HDFCLIFE.NS", "SBILIFE.NS", "TECHM.NS", "NESTLEIND.NS",
+    "BRITANNIA.NS", "HINDALCO.NS", "GRASIM.NS", "DIVISLAB.NS", "DRREDDY.NS",
+    "CIPLA.NS", "APOLLOHOSP.NS", "COALINDIA.NS", "EICHERMOT.NS", "HEROMOTOCO.NS",
+    "BAJAJ-AUTO.NS", "TMPV.NS", "TATACONSUM.NS", "TATAPOWER.NS", "VEDL.NS",
+    "INDUSINDBK.NS", "BANKBARODA.NS", "PNB.NS", "CANBK.NS", "IOC.NS",
+    "BPCL.NS", "GAIL.NS", "HAL.NS", "BEL.NS", "BHEL.NS",
+    "SAIL.NS", "ADANIPORTS.NS", "ADANIENT.NS", "ADANIGREEN.NS",
+    "AMBUJACEM.NS", "ACC.NS", "DABUR.NS", "MARICO.NS",
+    "GODREJCP.NS", "GODREJPROP.NS", "HAVELLS.NS", "VOLTAS.NS",
+    "CROMPTON.NS", "LAURUSLABS.NS", "BIOCON.NS", "LUPIN.NS",
+    "AUROPHARMA.NS", "GLENMARK.NS", "TORNTPHARM.NS", "ABB.NS", "SIEMENS.NS",
+    "BOSCHLTD.NS", "KALYANKJIL.NS", "MPHASIS.NS", "LTIM.NS",
+    "COFORGE.NS", "PERSISTENT.NS", "MOTHERSON.NS", "ESCORTS.NS",
+    "TVSMOTOR.NS", "ASHOKLEY.NS", "APOLLOTYRE.NS", "PIDILITIND.NS",
+    "CHOLAFIN.NS", "MUTHOOTFIN.NS", "LICHSGFIN.NS", "PFC.NS", "RECLTD.NS",
+    "SUNTV.NS", "IDEA.NS", "JIOFIN.NS",
+    "ASTRAL.NS", "BERGEPAINT.NS", "INDIGO.NS", "GMRINFRA.NS",
+    "RBLBANK.NS", "FEDERALBNK.NS", "IDFCFIRSTB.NS", "BANDHANBNK.NS", "AUBANK.NS",
+    "JINDALSTEL.NS", "JSWENERGY.NS", "JSPL.NS", "NMDC.NS", "HINDZINC.NS",
+    "PETRONET.NS", "HINDPETRO.NS", "KEI.NS",
+    "VBL.NS", "IRCTC.NS", "IRFC.NS", "RVNL.NS", "NBCC.NS",
+    "POWERINDIA.NS", "LTF.NS", "M&MFIN.NS",
+    "DEEPAKNTR.NS", "ZYDUSLIFE.NS", "ALKEM.NS", "JUBLFOOD.NS", "RADICO.NS",
+    "IGL.NS", "MGL.NS", "IRB.NS"
+]
+
+# ==================== LOAD STOCKS ====================
 # Try auto-download first
 FNO_STOCKS = get_fno_stocks_from_nse()
 
 # Fallback to static list if download fails
 if not FNO_STOCKS:
     print("⚠️ Using static F&O list (auto-download failed)")
-    FNO_STOCKS = [
-        "RELIANCE.NS", "TCS.NS", "HDFCBANK.NS", "INFY.NS", "HINDUNILVR.NS",
-        "ICICIBANK.NS", "ITC.NS", "SBIN.NS", "BHARTIARTL.NS", "KOTAKBANK.NS",
-        "HCLTECH.NS", "WIPRO.NS", "AXISBANK.NS", "LT.NS", "ASIANPAINT.NS",
-        "MARUTI.NS", "SUNPHARMA.NS", "TITAN.NS", "ULTRACEMCO.NS", "BAJFINANCE.NS",
-        "NTPC.NS", "ONGC.NS", "POWERGRID.NS", "M&M.NS", "TATASTEEL.NS",
-        "JSWSTEEL.NS", "HDFCLIFE.NS", "SBILIFE.NS", "TECHM.NS", "NESTLEIND.NS",
-        "BRITANNIA.NS", "HINDALCO.NS", "GRASIM.NS", "DIVISLAB.NS", "DRREDDY.NS",
-        "CIPLA.NS", "APOLLOHOSP.NS", "COALINDIA.NS", "EICHERMOT.NS", "HEROMOTOCO.NS",
-        "BAJAJ-AUTO.NS", "TMPV.NS", "TATACONSUM.NS", "TATAPOWER.NS", "VEDL.NS",
-        "INDUSINDBK.NS", "BANKBARODA.NS", "PNB.NS", "CANBK.NS", "IOC.NS",
-        "BPCL.NS", "GAIL.NS", "HAL.NS", "BEL.NS", "BHEL.NS",
-        "SAIL.NS", "ADANIPORTS.NS", "ADANIENT.NS", "ADANIGREEN.NS",
-        "AMBUJACEM.NS", "ACC.NS", "DABUR.NS", "MARICO.NS",
-        "GODREJCP.NS", "GODREJPROP.NS", "HAVELLS.NS", "VOLTAS.NS",
-        "CROMPTON.NS", "LAURUSLABS.NS", "BIOCON.NS", "LUPIN.NS",
-        "AUROPHARMA.NS", "GLENMARK.NS", "TORNTPHARM.NS", "ABB.NS", "SIEMENS.NS",
-        "BOSCHLTD.NS", "KALYANKJIL.NS", "MPHASIS.NS", "LTIM.NS",
-        "COFORGE.NS", "PERSISTENT.NS", "MOTHERSON.NS", "ESCORTS.NS",
-        "TVSMOTOR.NS", "ASHOKLEY.NS", "APOLLOTYRE.NS", "PIDILITIND.NS",
-        "CHOLAFIN.NS", "MUTHOOTFIN.NS", "LICHSGFIN.NS", "PFC.NS", "RECLTD.NS",
-        "SUNTV.NS", "IDEA.NS", "JIOFIN.NS",
-        "ASTRAL.NS", "BERGEPAINT.NS", "INDIGO.NS", "GMRINFRA.NS",
-        "RBLBANK.NS", "FEDERALBNK.NS", "IDFCFIRSTB.NS", "BANDHANBNK.NS", "AUBANK.NS",
-        "JINDALSTEL.NS", "JSWENERGY.NS", "JSPL.NS", "NMDC.NS", "HINDZINC.NS",
-        "PETRONET.NS", "HINDPETRO.NS", "KEI.NS",
-        "VBL.NS", "IRCTC.NS", "IRFC.NS", "RVNL.NS", "NBCC.NS",
-        "POWERINDIA.NS", "LTF.NS", "M&MFIN.NS",
-        "DEEPAKNTR.NS", "ZYDUSLIFE.NS", "ALKEM.NS", "JUBLFOOD.NS", "RADICO.NS",
-        "IGL.NS", "MGL.NS", "IRB.NS", "LTIM.NS"
-    ]
+    FNO_STOCKS = STATIC_FNO_STOCKS
 
+# Remove bad tickers
+BAD_TICKERS = ['LTIM.NS', 'GMRINFRA.NS', 'JSPL.NS', 'WHIRLPOOL.NS', 
+               'GALAXYSURF.NS', 'BAYERCROP.NS', 'CSBBANK.NS']
+FNO_STOCKS = [s for s in FNO_STOCKS if s not in BAD_TICKERS]
+
+# Remove duplicates and sort
 TICKERS = list(dict.fromkeys(FNO_STOCKS))
 START_DATE = (datetime.now() - timedelta(days=365)).strftime("%Y-%m-%d")
 END_DATE = datetime.now().strftime("%Y-%m-%d")
+
+print(f"📊 Total stocks loaded: {len(TICKERS)}")
 
 # ==================== DATA FETCHING ====================
 def fetch_data_individual(tickers, start_date, end_date):
@@ -595,7 +625,7 @@ def analyze_pair(ticker1, ticker2, close_prices, volume_data):
 # ==================== MAIN ====================
 def main():
     print("=" * 80)
-    print("🚀 PROFESSIONAL PAIR TRADING SCANNER V15 - WITH ACTION COLUMNS")
+    print("🚀 PROFESSIONAL PAIR TRADING SCANNER V16 - WITH ACTION COLUMNS")
     print("=" * 80)
 
     if USE_MOCK_API:
