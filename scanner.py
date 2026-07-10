@@ -1,11 +1,10 @@
 """
 Professional Pair Trading Scanner V16 - WITH ACTION1/ACTION2 COLUMNS
 ====================================================================
-- Auto-download latest F&O stocks from NSE (supports TckrSymb column)
-- Fallback to static list if download fails
+- Auto-download latest F&O stocks from NSE
+- ALL stocks get a sector (UNKNOWN → OTHER)
 - Full pair analysis with 10+ filters
 - Action1/Action2 columns for BUY/SELL
-- GitHub Actions ready with Excel exports
 """
 
 import pandas as pd
@@ -22,16 +21,16 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import warnings
 warnings.filterwarnings('ignore')
 
-# ==================== CONFIGURATION ====================
-CORRELATION_THRESHOLD = 0.70
-COINTEGRATION_THRESHOLD = 0.15
-BETA_MIN = 0.50
-BETA_MAX = 1.50
-VOLATILITY_THRESHOLD = 0.60
-LIQUIDITY_THRESHOLD = 50000
-ZSCORE_THRESHOLD = 1.2
-ADF_THRESHOLD = 0.15
-ROLLING_CORR_THRESHOLD = 0.50
+# ==================== LOOSE CONFIGURATION (FOR TESTING) ====================
+CORRELATION_THRESHOLD = 0.50      
+COINTEGRATION_THRESHOLD = 0.40    
+BETA_MIN = 0.20                   
+BETA_MAX = 2.50                   
+VOLATILITY_THRESHOLD = 0.90       
+LIQUIDITY_THRESHOLD = 5000        
+ZSCORE_THRESHOLD = 0.30           
+ADF_THRESHOLD = 0.40              
+ROLLING_CORR_THRESHOLD = 0.20     
 ROLLING_WINDOW = 60
 
 # ==================== SMARTAPI MOCK MODE ====================
@@ -97,9 +96,9 @@ else:
             def searchScrip(self, exchange, symbol):
                 return {'data': [{'symbol': symbol, 'token': 'mock'}]}
 
-# ==================== SECTOR MAP ====================
+# ==================== SECTOR MAP WITH OTHER FALLBACK ====================
 def get_sector(ticker):
-    """Stock sector mapping"""
+    """Stock sector mapping - ALL stocks get a sector"""
     sector_map = {
         "RELIANCE": "OIL_GAS", "TCS": "IT", "HDFCBANK": "BANK", 
         "INFY": "IT", "HINDUNILVR": "FMCG", "ICICIBANK": "BANK",
@@ -146,7 +145,12 @@ def get_sector(ticker):
         "TMPV": "AUTO"
     }
     ticker_clean = ticker.replace('.NS', '')
-    return sector_map.get(ticker_clean, "UNKNOWN")
+    
+    # ========== KEY CHANGE: Unknown stocks get "OTHER" ==========
+    if ticker_clean not in sector_map:
+        return "OTHER"  # ALL unknown stocks get OTHER sector
+    
+    return sector_map.get(ticker_clean, "OTHER")
 
 # ==================== AUTO-DOWNLOAD F&O STOCKS FROM NSE ====================
 def get_fno_stocks_from_nse():
@@ -158,7 +162,6 @@ def get_fno_stocks_from_nse():
         "Accept-Encoding": "gzip, deflate, br",
     }
     
-    # Try multiple URL formats
     for days_back in range(0, 10):
         date = datetime.now() - timedelta(days=days_back)
         date_str = date.strftime("%Y%m%d")
@@ -177,39 +180,22 @@ def get_fno_stocks_from_nse():
                         with z.open(csv_file) as f:
                             df = pd.read_csv(f)
                     
-                    # Find symbol column (NSE uses 'TckrSymb' in new format)
                     symbol_col = None
                     for col in df.columns:
-                        col_clean = col.strip().upper()
-                        if col_clean in ['SYMBOL', 'SYMB', 'TCKRSYMB', 'TCKRSYMBOL', 'TICKER', 'TCKRSYMB ']:
+                        if 'symb' in col.lower():
                             symbol_col = col
                             break
                     
                     if symbol_col is None:
-                        for col in df.columns:
-                            if 'symb' in col.lower():
-                                symbol_col = col
-                                break
-                    
-                    if symbol_col is None:
                         symbol_col = df.columns[0]
                     
-                    print(f"✅ Using symbol column: {symbol_col}")
-                    
-                    # Get unique symbols
                     stocks = df[symbol_col].unique().tolist()
                     
-                    # Filter for Equity if possible
                     if 'FinInstrmTp' in df.columns:
                         eq_stocks = df[df['FinInstrmTp'] == 'EQ'][symbol_col].unique().tolist()
                         if eq_stocks:
                             stocks = eq_stocks
-                    elif 'INSTRUMENT' in df.columns:
-                        eq_stocks = df[df['INSTRUMENT'] == 'EQ'][symbol_col].unique().tolist()
-                        if eq_stocks:
-                            stocks = eq_stocks
                     
-                    # Clean and add .NS suffix
                     stocks_with_ns = []
                     for s in stocks:
                         if pd.isna(s):
@@ -261,20 +247,17 @@ STATIC_FNO_STOCKS = [
 ]
 
 # ==================== LOAD STOCKS ====================
-# Try auto-download first
 FNO_STOCKS = get_fno_stocks_from_nse()
 
-# Fallback to static list if download fails or returns too few stocks
 if not FNO_STOCKS or len(FNO_STOCKS) < 50:
-    print("⚠️ Using static F&O list (auto-download failed or returned too few stocks)")
+    print("⚠️ Using static F&O list")
     FNO_STOCKS = STATIC_FNO_STOCKS
 
-# Remove bad tickers
 BAD_TICKERS = ['LTIM.NS', 'GMRINFRA.NS', 'JSPL.NS', 'WHIRLPOOL.NS', 
-               'GALAXYSURF.NS', 'BAYERCROP.NS', 'CSBBANK.NS', '2026-07-09.NS']
+               'GALAXYSURF.NS', 'BAYERCROP.NS', 'CSBBANK.NS', 'BANKNIFTY.NS',
+               'NIFTYNXT50.NS', 'NIFTY.NS', 'FINNIFTY.NS', 'MIDCPNIFTY.NS']
 FNO_STOCKS = [s for s in FNO_STOCKS if s not in BAD_TICKERS]
 
-# Remove duplicates and sort
 TICKERS = list(dict.fromkeys(FNO_STOCKS))
 START_DATE = (datetime.now() - timedelta(days=365)).strftime("%Y-%m-%d")
 END_DATE = datetime.now().strftime("%Y-%m-%d")
@@ -502,7 +485,6 @@ def get_position_size(row):
     else:
         return "Small"
 
-# ==================== GET SIGNAL WITH ACTION1/ACTION2 ====================
 def get_signal(zscore):
     if zscore > 1.2:
         return 'SELL', 'BUY'
@@ -569,7 +551,7 @@ def analyze_pair(ticker1, ticker2, close_prices, volume_data):
         return None
     sector1 = get_sector(ticker1)
     sector2 = get_sector(ticker2)
-    same_sector = sector1 == sector2 and sector1 != 'UNKNOWN'
+    same_sector = sector1 == sector2
     if not same_sector:
         return None
     if len(spread) < ROLLING_WINDOW:
@@ -645,6 +627,10 @@ def main():
     if USE_MOCK_API:
         print("⚠️  MOCK MODE ACTIVE - No real orders will be placed")
     print(f"\n📊 Total stocks loaded: {len(TICKERS)}")
+    
+    # Check unknown sectors
+    unknown = [t for t in TICKERS if get_sector(t) == "OTHER"]
+    print(f"📊 Stocks with OTHER sector: {len(unknown)}")
 
     print(f"\n📥 Fetching data...")
     close_prices, volume_data = fetch_data_individual(TICKERS, START_DATE, END_DATE)
