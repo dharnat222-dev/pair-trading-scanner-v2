@@ -43,3 +43,16 @@ jobs:
             output/*.log
           if-no-files-found: warn
           retention-days: 7
+
+      - name: Run Backtest
+        run: python backtest.py
+
+      - name: Upload Backtest Reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: backtest-reports
+          path: |
+            output/backtest_*.xlsx
+            output/backtest_*.log
+          if-no-files-found: warn
+          retention-days: 7
