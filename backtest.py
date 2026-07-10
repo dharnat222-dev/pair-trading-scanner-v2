@@ -2,13 +2,6 @@
 Pair Trading Backtester V1
 ==========================
 Backtests your pair trading strategy on historical data.
-Calculates:
-- Win Rate
-- Total P&L
-- Average Return per Trade
-- Maximum Drawdown
-- Sharpe Ratio
-- Trade Log
 """
 
 import pandas as pd
@@ -17,7 +10,7 @@ import yfinance as yf
 from datetime import datetime, timedelta
 from statsmodels.tsa.stattools import coint
 import statsmodels.api as sm
-import os  # ← આ લાઇન ઉમેરાઈ
+import os
 import warnings
 warnings.filterwarnings('ignore')
 
@@ -263,8 +256,8 @@ def backtest_pair(pair_row, close_prices, entry_z=1.2, exit_z=0.3, stop_loss=3.0
                 else:
                     profit = exit_price - entry_price
                 trades.append({
-                    'Entry_Date': entry_idx,
-                    'Exit_Date': exit_idx,
+                    'Entry_Date': entry_idx.strftime('%Y-%m-%d'),  # ← timezone દૂર
+                    'Exit_Date': exit_idx.strftime('%Y-%m-%d'),   # ← timezone દૂર
                     'Entry_Spread': round(entry_spread, 4),
                     'Exit_Spread': round(exit_price, 4),
                     'Profit': round(profit, 4),
@@ -281,8 +274,8 @@ def backtest_pair(pair_row, close_prices, entry_z=1.2, exit_z=0.3, stop_loss=3.0
                     exit_idx = spread.index[i]
                     profit = entry_price - exit_price
                     trades.append({
-                        'Entry_Date': entry_idx,
-                        'Exit_Date': exit_idx,
+                        'Entry_Date': entry_idx.strftime('%Y-%m-%d'),  # ← timezone દૂર
+                        'Exit_Date': exit_idx.strftime('%Y-%m-%d'),   # ← timezone દૂર
                         'Entry_Spread': round(entry_spread, 4),
                         'Exit_Spread': round(exit_price, 4),
                         'Profit': round(profit, 4),
@@ -298,8 +291,8 @@ def backtest_pair(pair_row, close_prices, entry_z=1.2, exit_z=0.3, stop_loss=3.0
                     exit_idx = spread.index[i]
                     profit = exit_price - entry_price
                     trades.append({
-                        'Entry_Date': entry_idx,
-                        'Exit_Date': exit_idx,
+                        'Entry_Date': entry_idx.strftime('%Y-%m-%d'),  # ← timezone દૂર
+                        'Exit_Date': exit_idx.strftime('%Y-%m-%d'),   # ← timezone દૂર
                         'Entry_Spread': round(entry_spread, 4),
                         'Exit_Spread': round(exit_price, 4),
                         'Profit': round(profit, 4),
@@ -318,8 +311,8 @@ def backtest_pair(pair_row, close_prices, entry_z=1.2, exit_z=0.3, stop_loss=3.0
                 else:
                     profit = exit_price - entry_price
                 trades.append({
-                    'Entry_Date': entry_idx,
-                    'Exit_Date': exit_idx,
+                    'Entry_Date': entry_idx.strftime('%Y-%m-%d'),  # ← timezone દૂર
+                    'Exit_Date': exit_idx.strftime('%Y-%m-%d'),   # ← timezone દૂર
                     'Entry_Spread': round(entry_spread, 4),
                     'Exit_Spread': round(exit_price, 4),
                     'Profit': round(profit, 4),
