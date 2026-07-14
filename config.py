@@ -171,3 +171,8 @@ if __name__ == "__main__":
     print(f"   • Volatility: {VOLATILITY_THRESHOLD}")
     print(f"   • Liquidity: {LIQUIDITY_THRESHOLD}")
     print("=" * 60)
+
+# ==================== TELEGRAM SETTINGS ====================
+TELEGRAM_BOT_TOKEN = "8930837157:AAHx7YCF0SCcqvs2eFIlRancd3V8Sj54g6g"
+TELEGRAM_CHAT_ID = "953275457"
+TELEGRAM_ENABLED = True
