@@ -23,7 +23,7 @@ warnings.filterwarnings('ignore')
 try:
     from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, TELEGRAM_ENABLED
 except ImportError:
-    TELEGRAM_BOT_TOKEN = "8930837157:AAHx7YCF0SCcqvs2eFIlRancd3V8Sj54g6g"
+    from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, TELEGRAM_ENABLED
     TELEGRAM_CHAT_ID = "953275457"
     TELEGRAM_ENABLED = True
 
