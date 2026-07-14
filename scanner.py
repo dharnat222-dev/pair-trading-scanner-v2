@@ -1,14 +1,8 @@
 """
-Professional Pair Trading Scanner V17.2 - SCREENSHOT RULES (90% WIN RATE)
-===========================================================================
-- NO SECTOR FILTER (all stocks can pair)
-- SCREENSHOT SCORING: 
-  * Hurst (<0.5 = 1, >=0.5 = 0)
-  * CADF (99% = 3, 95% = 2, 90% = 1, <90% = 0)
-  * Correlation (>=80% = 2, >=70% = 1, <70% = 0)
-- Net Score >= 3 for entry
-- Z-Score > +2 or < -2 for entry
-- 30-day Z-Score window
+Professional Pair Trading Scanner V17.2 - SCREENSHOT RULES with TELEGRAM ALERT
+===============================================================================
+- Screenshot Scoring Rules
+- Telegram Alerts for Entry Pairs
 """
 
 import pandas as pd
@@ -25,15 +19,62 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import warnings
 warnings.filterwarnings('ignore')
 
+# ==================== TELEGRAM ====================
+try:
+    from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, TELEGRAM_ENABLED
+except ImportError:
+    TELEGRAM_BOT_TOKEN = "8930837157:AAHx7YCF0SCcqvs2eFIlRancd3V8Sj54g6g"
+    TELEGRAM_CHAT_ID = "953275457"
+    TELEGRAM_ENABLED = True
+
+def send_telegram_alert(pairs_df):
+    """Telegram પર એન્ટ્રી સિગ્નલ મોકલો"""
+    if not TELEGRAM_ENABLED or not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
+        print("⚠️ Telegram not configured")
+        return
+    
+    if pairs_df.empty:
+        return
+    
+    message = "🚨 *PAIRS TRADING ALERT* 🚨\n"
+    message += "=" * 30 + "\n\n"
+    
+    count = 0
+    for _, row in pairs_df.iterrows():
+        if count >= 10:
+            break
+        message += f"📊 *{row['Ticker1']}* ↔ *{row['Ticker2']}*\n"
+        message += f"   Net Score: {row['Net_Score']}\n"
+        message += f"   Z-Score: {row['Z_Score']:.2f}\n"
+        message += f"   Action: {row['Action1']} / {row['Action2']}\n"
+        message += f"   Quality: {row['Trade_Quality']}\n"
+        message += "-" * 20 + "\n"
+        count += 1
+    
+    if count == 0:
+        return
+    
+    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+    payload = {
+        'chat_id': TELEGRAM_CHAT_ID,
+        'text': message,
+        'parse_mode': 'Markdown'
+    }
+    
+    try:
+        response = requests.post(url, data=payload, timeout=10)
+        if response.status_code == 200:
+            print("✅ Telegram alert sent!")
+        else:
+            print(f"⚠️ Telegram failed: {response.text}")
+    except Exception as e:
+        print(f"⚠️ Telegram error: {e}")
+
 # ==================== SCREENSHOT SCORING RULES ====================
-# Hurst Scoring (સ્ક્રીનશોટ પ્રમાણે)
 def get_hurst_score(hurst):
-    """Hurst < 0.5 = 1, >= 0.5 = 0"""
     return 1 if hurst < 0.5 else 0
 
-# CADF Confidence Scoring (સ્ક્રીનશોટ પ્રમાણે)
 def get_cadf_score(confidence):
-    """99%→3, 95%→2, 90%→1, <90%→0"""
     if confidence >= 99:
         return 3
     elif confidence >= 95:
@@ -43,9 +84,7 @@ def get_cadf_score(confidence):
     else:
         return 0
 
-# Correlation Scoring (સ્ક્રીનશોટ પ્રમાણે)
 def get_correlation_score(corr):
-    """>=80%→2, >=70%→1, <70%→0"""
     if corr >= 0.80:
         return 2
     elif corr >= 0.70:
@@ -53,97 +92,67 @@ def get_correlation_score(corr):
     else:
         return 0
 
-# Net Score = Hurst + CADF + Correlation
 def calculate_net_score(hurst, cadf_confidence, corr):
-    """Net Score >=3 માટે Entry"""
     return get_hurst_score(hurst) + get_cadf_score(cadf_confidence) + get_correlation_score(corr)
 
-# ==================== HARD FILTERS (SCREENSHOT RULES) ====================
-CORRELATION_THRESHOLD = 0.70          # Minimum correlation for scoring
-COINTEGRATION_THRESHOLD = 0.10        # P-value threshold
-ZSCORE_ENTRY = 2.0                    # > +2 or < -2 (સ્ક્રીનશોટ)
-ZSCORE_THRESHOLD = 2.0                # Entry threshold
-MIN_NET_SCORE = 3                     # Net Score >= 3 (સ્ક્રીનશોટ)
-ROLLING_WINDOW = 30                   # 30 days Z-Score (સ્ક્રીનશોટ)
-ADF_THRESHOLD = 0.10                  # ADF P-value
+# ==================== HARD FILTERS ====================
+CORRELATION_THRESHOLD = 0.70
+COINTEGRATION_THRESHOLD = 0.10
+ZSCORE_ENTRY = 2.0
+ZSCORE_THRESHOLD = 2.0
+MIN_NET_SCORE = 3
+ROLLING_WINDOW = 30
+ADF_THRESHOLD = 0.10
 BETA_MIN = 0.50
 BETA_MAX = 1.50
 VOLATILITY_THRESHOLD = 0.60
 LIQUIDITY_THRESHOLD = 50000
-
-# ==================== SMARTAPI MOCK MODE ====================
 USE_MOCK_API = True
 
+# ==================== SMARTAPI MOCK ====================
 if USE_MOCK_API:
-    print("🔧 USING MOCK MODE - No real orders will be placed")
-
     class SmartConnect:
         def __init__(self, api_key=None):
-            self.api_key = api_key
-            print("🔧 Mock SmartConnect initialized")
-
+            pass
         def generateSession(self, clientCode, password, totp):
-            return {'data': {'jwtToken': 'mock', 'refreshToken': 'mock'}}
-
+            return {'data': {'jwtToken': 'mock'}}
         def getfeedToken(self):
             return 'mock'
-
         def getProfile(self, refresh):
             return {'data': {'name': 'Mock User'}}
-
         def ltpData(self, exchange, symbol, token):
             import random
             return {'data': {'ltp': round(random.uniform(100, 500), 2)}}
-
         def placeOrder(self, params):
             import time
-            order_id = f"MOCK_ORDER_{int(time.time())}"
-            print(f"🔧 MOCK ORDER: {params}")
-            return order_id
-
+            return f"MOCK_ORDER_{int(time.time())}"
         def searchScrip(self, exchange, symbol):
             return {'data': [{'symbol': symbol, 'token': 'mock'}]}
 else:
     try:
         from smartapi import SmartConnect
-        print("✅ Using smartapi-python")
     except ImportError:
-        print("❌ smartapi-python not found, falling back to mock mode")
         class SmartConnect:
             def __init__(self, api_key=None):
-                self.api_key = api_key
-                print("🔧 Fallback Mock SmartConnect")
-
+                pass
             def generateSession(self, clientCode, password, totp):
-                return {'data': {'jwtToken': 'mock', 'refreshToken': 'mock'}}
-
+                return {'data': {'jwtToken': 'mock'}}
             def getfeedToken(self):
                 return 'mock'
-
             def getProfile(self, refresh):
                 return {'data': {'name': 'Mock User'}}
-
             def ltpData(self, exchange, symbol, token):
                 import random
                 return {'data': {'ltp': round(random.uniform(100, 500), 2)}}
-
             def placeOrder(self, params):
                 import time
                 return f"MOCK_ORDER_{int(time.time())}"
-
             def searchScrip(self, exchange, symbol):
                 return {'data': [{'symbol': symbol, 'token': 'mock'}]}
 
-# ==================== AUTO-DOWNLOAD F&O STOCKS FROM NSE ====================
+# ==================== F&O STOCKS ====================
 def get_fno_stocks_from_nse():
-    """NSE પાસેથી લેટેસ્ટ F&O સ્ટોક્સ ડાઉનલોડ કરો"""
-    print("📥 Downloading latest F&O stock list from NSE...")
-
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-        "Accept-Encoding": "gzip, deflate, br",
-    }
-
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
     for days_back in range(0, 10):
         date = datetime.now() - timedelta(days=days_back)
         date_str = date.strftime("%Y%m%d")
@@ -151,33 +160,26 @@ def get_fno_stocks_from_nse():
             f"https://nsearchives.nseindia.com/content/fo/BhavCopy_NSE_FO_0_0_0_{date_str}_F_0000.csv.zip",
             f"https://nsearchives.nseindia.com/content/fo/BhavCopy_NSE_FO_0_0_0_{date_str}.csv.zip",
         ]
-
         for url in urls:
             try:
                 response = requests.get(url, headers=headers, timeout=30)
                 if response.status_code == 200:
-                    print(f"✅ Downloaded from: {url}")
                     with zipfile.ZipFile(io.BytesIO(response.content)) as z:
                         csv_file = z.namelist()[0]
                         with z.open(csv_file) as f:
                             df = pd.read_csv(f)
-
                     symbol_col = None
                     for col in df.columns:
                         if 'symb' in col.lower():
                             symbol_col = col
                             break
-
                     if symbol_col is None:
                         symbol_col = df.columns[0]
-
                     stocks = df[symbol_col].unique().tolist()
-
                     if 'FinInstrmTp' in df.columns:
                         eq_stocks = df[df['FinInstrmTp'] == 'EQ'][symbol_col].unique().tolist()
                         if eq_stocks:
                             stocks = eq_stocks
-
                     stocks_with_ns = []
                     for s in stocks:
                         if pd.isna(s):
@@ -185,18 +187,12 @@ def get_fno_stocks_from_nse():
                         s_str = str(s).strip()
                         if s_str and not s_str.isdigit() and not s_str.startswith(' '):
                             stocks_with_ns.append(s_str + ".NS")
-
                     if len(stocks_with_ns) > 10:
-                        print(f"📊 Found {len(stocks_with_ns)} F&O stocks from NSE")
                         return stocks_with_ns
-
-            except Exception as e:
+            except:
                 continue
-
-    print("❌ Could not download from NSE, using fallback")
     return []
 
-# ==================== STATIC F&O LIST (FALLBACK) ====================
 STATIC_FNO_STOCKS = [
     "RELIANCE.NS", "TCS.NS", "HDFCBANK.NS", "INFY.NS", "HINDUNILVR.NS",
     "ICICIBANK.NS", "ITC.NS", "SBIN.NS", "BHARTIARTL.NS", "KOTAKBANK.NS",
@@ -206,7 +202,7 @@ STATIC_FNO_STOCKS = [
     "JSWSTEEL.NS", "HDFCLIFE.NS", "SBILIFE.NS", "TECHM.NS", "NESTLEIND.NS",
     "BRITANNIA.NS", "HINDALCO.NS", "GRASIM.NS", "DIVISLAB.NS", "DRREDDY.NS",
     "CIPLA.NS", "APOLLOHOSP.NS", "COALINDIA.NS", "EICHERMOT.NS", "HEROMOTOCO.NS",
-    "BAJAJ-AUTO.NS", "TMPV.NS", "TATACONSUM.NS", "TATAPOWER.NS", "VEDL.NS",
+    "BAJAJ-AUTO.NS", "TATACONSUM.NS", "TATAPOWER.NS", "VEDL.NS",
     "INDUSINDBK.NS", "BANKBARODA.NS", "PNB.NS", "CANBK.NS", "IOC.NS",
     "BPCL.NS", "GAIL.NS", "HAL.NS", "BEL.NS", "BHEL.NS",
     "SAIL.NS", "ADANIPORTS.NS", "ADANIENT.NS", "ADANIGREEN.NS",
@@ -228,18 +224,14 @@ STATIC_FNO_STOCKS = [
     "RADICO.NS", "IGL.NS", "MGL.NS", "IRB.NS"
 ]
 
-# ==================== LOAD STOCKS ====================
 FNO_STOCKS = get_fno_stocks_from_nse()
-
 if not FNO_STOCKS or len(FNO_STOCKS) < 50:
-    print("⚠️ Using static F&O list")
     FNO_STOCKS = STATIC_FNO_STOCKS
 
 BAD_TICKERS = ['LTIM.NS', 'GMRINFRA.NS', 'JSPL.NS', 'WHIRLPOOL.NS', 
                'GALAXYSURF.NS', 'BAYERCROP.NS', 'CSBBANK.NS', 'BANKNIFTY.NS',
                'NIFTYNXT50.NS', 'NIFTY.NS', 'FINNIFTY.NS', 'MIDCPNIFTY.NS']
 FNO_STOCKS = [s for s in FNO_STOCKS if s not in BAD_TICKERS]
-
 TICKERS = list(dict.fromkeys(FNO_STOCKS))
 START_DATE = (datetime.now() - timedelta(days=365)).strftime("%Y-%m-%d")
 END_DATE = datetime.now().strftime("%Y-%m-%d")
@@ -330,7 +322,6 @@ def calculate_hurst_exponent(price_series, max_lag=20):
         return 0.5
 
 def get_cadf_confidence(adf_stat, critical_values):
-    """ADF સ્ટેટના આધારે CADF કોન્ફિડન્સ % મેળવો"""
     if adf_stat < critical_values['1%']:
         return 99
     elif adf_stat < critical_values['5%']:
@@ -340,9 +331,7 @@ def get_cadf_confidence(adf_stat, critical_values):
     else:
         return 0
 
-# ==================== SCREENSHOT BASED MEAN REVERSION ====================
 def get_mean_reversion_probability_screenshot(row):
-    """સ્ક્રીનશોટ નિયમો પ્રમાણે Mean Reversion Probability"""
     try:
         corr = abs(row.get('Correlation', 0.7))
         coint_p = row.get('Cointegration_PValue', 0.05)
@@ -351,19 +340,14 @@ def get_mean_reversion_probability_screenshot(row):
         adf_p = row.get('ADF_PValue', 0.05)
         z_score = abs(row.get('Z_Score', 0))
         
-        # Screenshot scoring
         hurst_score = 1 if hurst < 0.5 else 0
         cadf_score = get_cadf_score(row.get('CADF_Confidence', 0))
         corr_score = get_correlation_score(corr)
         net_score = hurst_score + cadf_score + corr_score
         
-        # Z-Score score
         z_score_score = min(z_score / ZSCORE_ENTRY, 1.0)
-        
-        # Cointegration score
         coint_score = 1 - min(coint_p / 0.05, 1.0)
         
-        # Half-life score
         if half_life <= 30:
             hl_score = 1.0
         elif half_life <= 60:
@@ -373,7 +357,6 @@ def get_mean_reversion_probability_screenshot(row):
         else:
             hl_score = 0.1
         
-        # Weighted score (screenshot weighted)
         total_score = (0.30 * net_score / 6 + 0.25 * coint_score + 
                        0.20 * hl_score + 0.15 * z_score_score + 0.10 * (1 - min(adf_p / 0.05, 1.0)))
         
@@ -382,7 +365,6 @@ def get_mean_reversion_probability_screenshot(row):
         return 50.0
 
 def get_mean_reversion_rating_screenshot(row):
-    """સ્ક્રીનશોટ નિયમો પ્રમાણે Rating"""
     half_life = row.get('Half_Life', 60)
     hurst = row.get('Hurst', 0.5)
     coint = row.get('Cointegration_PValue', 0.05)
@@ -390,14 +372,11 @@ def get_mean_reversion_rating_screenshot(row):
     net_score = row.get('Net_Score', 0)
     
     score = 0
-    
-    # Hurst (સ્ક્રીનશોટ)
     if hurst < 0.5:
         score += 4
     else:
         score += 1
     
-    # CADF (સ્ક્રીનશોટ)
     cadf_conf = row.get('CADF_Confidence', 0)
     if cadf_conf >= 99:
         score += 4
@@ -408,7 +387,6 @@ def get_mean_reversion_rating_screenshot(row):
     else:
         score += 1
     
-    # Correlation (સ્ક્રીનશોટ)
     if corr >= 0.80:
         score += 4
     elif corr >= 0.70:
@@ -416,7 +394,6 @@ def get_mean_reversion_rating_screenshot(row):
     else:
         score += 1
     
-    # Net Score
     if net_score >= 5:
         score += 4
     elif net_score >= 4:
@@ -436,12 +413,10 @@ def get_mean_reversion_rating_screenshot(row):
         return "Poor"
 
 def get_trade_quality_screenshot(row):
-    """સ્ક્રીનશોટ પ્રમાણે Trade Quality"""
     net_score = row.get('Net_Score', 0)
     mr_prob = row.get('MeanReversion_Prob', 50)
     z_score = abs(row.get('Z_Score', 0))
     
-    # Net Score based quality
     if net_score >= 5:
         net_quality = 100
     elif net_score >= 4:
@@ -451,9 +426,7 @@ def get_trade_quality_screenshot(row):
     else:
         net_quality = 30
     
-    # Z-Score based quality
     z_quality = min(z_score / ZSCORE_ENTRY, 1.0) * 100
-    
     combined = (0.5 * net_quality + 0.3 * mr_prob + 0.2 * z_quality)
     
     if combined >= 85:
@@ -479,7 +452,15 @@ def get_position_size(row):
     else:
         return "Small"
 
-# ==================== PAIR ANALYSIS (NO SECTOR FILTER) ====================
+def get_signal(zscore):
+    if zscore > ZSCORE_ENTRY:
+        return 'SELL', 'BUY'
+    elif zscore < -ZSCORE_ENTRY:
+        return 'BUY', 'SELL'
+    else:
+        return 'NO TRADE', 'NO TRADE'
+
+# ==================== PAIR ANALYSIS ====================
 def analyze_pair(ticker1, ticker2, close_prices, volume_data):
     s1 = close_prices[ticker1]
     s2 = close_prices[ticker2]
@@ -495,7 +476,6 @@ def analyze_pair(ticker1, ticker2, close_prices, volume_data):
     if pd.isna(corr) or abs(corr) < CORRELATION_THRESHOLD:
         return None
     
-    # Rolling correlation check with 30-day window (screenshot)
     rolling_corr = ret1.rolling(window=ROLLING_WINDOW).corr(ret2)
     if len(rolling_corr) > 0:
         rolling_corr_last = rolling_corr.iloc[-1]
@@ -504,7 +484,6 @@ def analyze_pair(ticker1, ticker2, close_prices, volume_data):
     else:
         return None
     
-    # Cointegration test
     try:
         score, p_value, _ = coint(s1, s2)
     except:
@@ -512,7 +491,6 @@ def analyze_pair(ticker1, ticker2, close_prices, volume_data):
     if p_value > COINTEGRATION_THRESHOLD:
         return None
     
-    # Beta calculation
     try:
         X = sm.add_constant(s1)
         model = sm.OLS(s2, X).fit()
@@ -523,7 +501,6 @@ def analyze_pair(ticker1, ticker2, close_prices, volume_data):
     if beta < BETA_MIN or beta > BETA_MAX:
         return None
     
-    # Spread and ADF
     spread = s1 - beta * s2
     try:
         adf_result = adfuller(spread.dropna(), autolag='AIC')
@@ -539,12 +516,10 @@ def analyze_pair(ticker1, ticker2, close_prices, volume_data):
     if adf_pvalue > ADF_THRESHOLD:
         return None
     
-    # Volatility
     annualized_vol = ret1.std() * np.sqrt(252)
     if annualized_vol > VOLATILITY_THRESHOLD:
         return None
     
-    # Liquidity
     try:
         vol1 = volume_data[ticker1].tail(20).mean()
         vol2 = volume_data[ticker2].tail(20).mean()
@@ -553,7 +528,6 @@ def analyze_pair(ticker1, ticker2, close_prices, volume_data):
     except:
         return None
 
-    # ========== Z-SCORE (30-day window - SCREENSHOT) ==========
     if len(spread) < ROLLING_WINDOW:
         return None
     
@@ -568,17 +542,14 @@ def analyze_pair(ticker1, ticker2, close_prices, volume_data):
     
     zscore = (last_spread - last_mean) / last_std
     
-    # ========== SCREENSHOT SCORING ==========
     hurst = calculate_hurst_exponent(spread)
     half_life = calculate_half_life(spread)
     
-    # Screenshot Scores
     hurst_score = get_hurst_score(hurst)
     cadf_score = get_cadf_score(cadf_confidence)
     corr_score = get_correlation_score(abs(corr))
     net_score = hurst_score + cadf_score + corr_score
     
-    # ========== ENTRY CHECK (Net Score >=3 AND |Z-Score| > 2) ==========
     if net_score >= MIN_NET_SCORE and abs(zscore) > ZSCORE_ENTRY:
         entry_status = "✅ ENTRY"
         action1, action2 = get_signal(zscore)
@@ -586,7 +557,6 @@ def analyze_pair(ticker1, ticker2, close_prices, volume_data):
         entry_status = "⏳ WAIT"
         action1, action2 = 'NO TRADE', 'NO TRADE'
     
-    # Additional metrics
     try:
         full_mean = spread.mean()
         full_std = spread.std()
@@ -608,8 +578,7 @@ def analyze_pair(ticker1, ticker2, close_prices, volume_data):
     risk_reward = min(expected_move / (3 * last_std), 5.0) if last_std > 0 else 0
     
     return {
-        'Ticker1': ticker1, 
-        'Ticker2': ticker2,
+        'Ticker1': ticker1, 'Ticker2': ticker2,
         'Correlation': round(corr, 4),
         'Rolling_Correlation': round(rolling_corr_last, 4),
         'Cointegration_PValue': round(p_value, 4),
@@ -628,16 +597,13 @@ def analyze_pair(ticker1, ticker2, close_prices, volume_data):
         'CADF_Confidence': cadf_confidence,
         'ADF_Statistic': round(adf_stat, 4),
         'ADF_PValue': round(adf_pvalue, 4),
-        # Screenshot Scores
         'Hurst_Score': hurst_score,
         'CADF_Score': cadf_score,
         'Correlation_Score': corr_score,
         'Net_Score': net_score,
-        # Entry Info
         'Entry_Status': entry_status,
         'Action1': action1,
         'Action2': action2,
-        # Trade Levels
         'Entry_Spread': round(entry_spread, 4),
         'Target_Spread': round(target_spread, 4),
         'Stop_Spread': round(stop_spread, 4),
@@ -645,20 +611,10 @@ def analyze_pair(ticker1, ticker2, close_prices, volume_data):
         'Expected_Return_Pct': round(expected_return_pct, 2),
         'Risk_Reward': round(risk_reward, 2),
         'Same_Sector': True,
-        # Config
         'Min_Net_Score_Required': MIN_NET_SCORE,
         'ZScore_Entry_Threshold': ZSCORE_ENTRY,
         'ZScore_Window': ROLLING_WINDOW
     }
-
-def get_signal(zscore):
-    """Z-Score > +2 = SELL, < -2 = BUY (સ્ક્રીનશોટ પ્રમાણે)"""
-    if zscore > ZSCORE_ENTRY:
-        return 'SELL', 'BUY'
-    elif zscore < -ZSCORE_ENTRY:
-        return 'BUY', 'SELL'
-    else:
-        return 'NO TRADE', 'NO TRADE'
 
 # ==================== MAIN ====================
 def main():
@@ -672,6 +628,8 @@ def main():
     print(f"   • Net Score >= {MIN_NET_SCORE} for entry")
     print(f"   • Z-Score > +{ZSCORE_ENTRY} or < -{ZSCORE_ENTRY} for entry")
     print(f"   • Z-Score Window: {ROLLING_WINDOW} days")
+    print("=" * 80)
+    print(f"📱 Telegram Alerts: {'✅ Enabled' if TELEGRAM_ENABLED else '❌ Disabled'}")
     print("=" * 80)
 
     if USE_MOCK_API:
@@ -719,16 +677,13 @@ def main():
     df = pd.DataFrame(results)
     
     if not df.empty:
-        # Screenshot metrics
         df['MeanReversion_Prob'] = df.apply(get_mean_reversion_probability_screenshot, axis=1)
         df['MeanReversion_Rating'] = df.apply(get_mean_reversion_rating_screenshot, axis=1)
         df['Position_Size'] = df.apply(get_position_size, axis=1)
         df['Trade_Quality'] = df.apply(get_trade_quality_screenshot, axis=1)
         
-        # Sort by Net Score and Z-Score
         df = df.sort_values(by=['Net_Score', 'Z_Score'], ascending=[False, False])
         
-        # Final columns (Screenshot format)
         final_columns = [
             'Ticker1', 'Action1', 'Ticker2', 'Action2',
             'Net_Score', 'Z_Score', 'Entry_Status',
@@ -746,25 +701,24 @@ def main():
             'ZScore_Window', 'Min_Net_Score_Required', 'ZScore_Entry_Threshold'
         ]
         
-        # Filter only entry pairs
         df_entry = df[df['Entry_Status'] == '✅ ENTRY']
         df_wait = df[df['Entry_Status'] == '⏳ WAIT']
         
-        # Save all final pairs
         df[final_columns].to_excel(f"{output_dir}/pair_signals_final.xlsx", index=False)
         print(f"    ✓ pair_signals_final.xlsx ({len(df):,} pairs)")
         
-        # Save only entry pairs
         if not df_entry.empty:
             df_entry[final_columns].to_excel(f"{output_dir}/pair_signals_entry.xlsx", index=False)
             print(f"    ✓ pair_signals_entry.xlsx ({len(df_entry):,} ENTRY pairs)")
+            
+            # ===== TELEGRAM ALERT =====
+            send_telegram_alert(df_entry)
+            print("    📱 Telegram alert sent!")
         
-        # Save waiting pairs
         if not df_wait.empty:
             df_wait[final_columns].to_excel(f"{output_dir}/pair_signals_wait.xlsx", index=False)
             print(f"    ✓ pair_signals_wait.xlsx ({len(df_wait):,} WAIT pairs)")
         
-        # Top 10
         df_top10 = df_entry.nlargest(10, ['Net_Score', 'MeanReversion_Prob']) if not df_entry.empty else df.nlargest(10, ['Net_Score', 'MeanReversion_Prob'])
         df_top10[final_columns].to_excel(f"{output_dir}/pair_signals_top10.xlsx", index=False)
         print(f"    ✓ pair_signals_top10.xlsx ({len(df_top10)} best opportunities)")
@@ -787,10 +741,10 @@ def main():
     
     if not df.empty:
         entry_count = len(df[df['Entry_Status'] == '✅ ENTRY'])
-        print(f"    ENTRY PAIRS (Net Score >= {MIN_NET_SCORE} & |Z-Score| > {ZSCORE_ENTRY}): {entry_count:,}")
+        print(f"    ENTRY PAIRS: {entry_count:,}")
         
         if entry_count > 0:
-            print("\n📈 TOP 5 ENTRY PAIRS:")
+            print("\n📈 TOP ENTRY PAIRS:")
             top = df[df['Entry_Status'] == '✅ ENTRY'].nlargest(5, ['Net_Score', 'Z_Score'])[
                 ['Ticker1', 'Action1', 'Ticker2', 'Action2', 
                  'Net_Score', 'Z_Score', 'Trade_Quality']
@@ -801,10 +755,10 @@ def main():
         print("\n💡 No final pairs found. Try lowering thresholds.")
 
     print("\n📁 Output Files Saved:")
-    print("    - output/pair_signals_final.xlsx (All pairs with screenshot scores)")
-    print("    - output/pair_signals_entry.xlsx (Only ENTRY pairs)")
-    print("    - output/pair_signals_wait.xlsx (WAIT pairs)")
-    print("    - output/pair_signals_top10.xlsx (Top 10)")
+    print("    - output/pair_signals_final.xlsx")
+    print("    - output/pair_signals_entry.xlsx")
+    print("    - output/pair_signals_wait.xlsx")
+    print("    - output/pair_signals_top10.xlsx")
     print("    - pair_signals.zip")
     print("=" * 80)
 
