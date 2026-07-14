@@ -173,6 +173,6 @@ if __name__ == "__main__":
     print("=" * 60)
 
 # ==================== TELEGRAM SETTINGS ====================
-TELEGRAM_BOT_TOKEN = "8930837157:AAHx7YCF0SCcqvs2eFIlRancd3V8Sj54g6g"
+TELEGRAM_BOT_TOKEN = "8930837157:AAGumqwV8u_eVfhtNypRn9XPgrE2KCl1h4g"
 TELEGRAM_CHAT_ID = "953275457"
 TELEGRAM_ENABLED = True
