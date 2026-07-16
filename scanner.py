@@ -3,6 +3,7 @@ Professional Pair Trading Scanner V17.2 - SCREENSHOT RULES with TELEGRAM ALERT
 ===============================================================================
 - Screenshot Scoring Rules
 - Telegram Alerts for Entry Pairs
+- IMPROVED: Hurst DFA, dynamic scoring, abs(Z) sorting, 1.65 entry, 120-day corr
 """
 
 import pandas as pd
@@ -23,7 +24,7 @@ warnings.filterwarnings('ignore')
 try:
     from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, TELEGRAM_ENABLED
 except ImportError:
-    from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, TELEGRAM_ENABLED
+    TELEGRAM_BOT_TOKEN = ""
     TELEGRAM_CHAT_ID = "953275457"
     TELEGRAM_ENABLED = True
 
@@ -32,13 +33,13 @@ def send_telegram_alert(pairs_df):
     if not TELEGRAM_ENABLED or not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
         print("⚠️ Telegram not configured")
         return
-    
+
     if pairs_df.empty:
         return
-    
+
     message = "🚨 *PAIRS TRADING ALERT* 🚨\n"
     message += "=" * 30 + "\n\n"
-    
+
     count = 0
     for _, row in pairs_df.iterrows():
         if count >= 10:
@@ -50,17 +51,17 @@ def send_telegram_alert(pairs_df):
         message += f"   Quality: {row['Trade_Quality']}\n"
         message += "-" * 20 + "\n"
         count += 1
-    
+
     if count == 0:
         return
-    
+
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
     payload = {
         'chat_id': TELEGRAM_CHAT_ID,
         'text': message,
         'parse_mode': 'Markdown'
     }
-    
+
     try:
         response = requests.post(url, data=payload, timeout=10)
         if response.status_code == 200:
@@ -72,7 +73,13 @@ def send_telegram_alert(pairs_df):
 
 # ==================== SCREENSHOT SCORING RULES ====================
 def get_hurst_score(hurst):
-    return 1 if hurst < 0.5 else 0
+    """Hurst < 0.6 → 1, 0.6–0.7 → 0.5, else 0 (softer than original)"""
+    if hurst < 0.60:
+        return 1
+    elif hurst < 0.70:
+        return 0.5
+    else:
+        return 0
 
 def get_cadf_score(confidence):
     if confidence >= 99:
@@ -92,14 +99,23 @@ def get_correlation_score(corr):
     else:
         return 0
 
-def calculate_net_score(hurst, cadf_confidence, corr):
-    return get_hurst_score(hurst) + get_cadf_score(cadf_confidence) + get_correlation_score(corr)
+def calculate_net_score(hurst, cadf_confidence, corr, abs_z):
+    """Net Score = Hurst + CADF + Corr + Z_extra (Z_extra: |Z|≥2.5→2, |Z|≥2.0→1)"""
+    z_extra = 0
+    if abs_z >= 2.5:
+        z_extra = 2
+    elif abs_z >= 2.0:
+        z_extra = 1
+    return (get_hurst_score(hurst) +
+            get_cadf_score(cadf_confidence) +
+            get_correlation_score(corr) +
+            z_extra)
 
 # ==================== HARD FILTERS ====================
-CORRELATION_THRESHOLD = 0.70
+CORRELATION_THRESHOLD = 0.70          # base correlation (120-day)
 COINTEGRATION_THRESHOLD = 0.10
-ZSCORE_ENTRY = 2.0
-ZSCORE_THRESHOLD = 2.0
+ZSCORE_ENTRY = 1.65                   # lowered from 2.0
+ZSCORE_THRESHOLD = 1.65
 MIN_NET_SCORE = 3
 ROLLING_WINDOW = 30
 ADF_THRESHOLD = 0.10
@@ -108,6 +124,7 @@ BETA_MAX = 1.50
 VOLATILITY_THRESHOLD = 0.60
 LIQUIDITY_THRESHOLD = 50000
 USE_MOCK_API = True
+CORRELATION_DAYS = 120                # new: last 120 days for correlation
 
 # ==================== SMARTAPI MOCK ====================
 if USE_MOCK_API:
@@ -282,42 +299,49 @@ def calculate_half_life(spread):
     except:
         return float('inf')
 
-def calculate_hurst_exponent(price_series, max_lag=20):
+# ------------- NEW: DFA based Hurst (better for short-term) -------------
+def calculate_hurst_exponent(price_series, min_window=10, max_window=None):
+    """
+    Detrended Fluctuation Analysis (DFA) – more accurate than R/S for short series.
+    Returns Hurst exponent between 0 and 1.
+    """
     try:
         series = price_series.dropna().values
-        if len(series) < 100:
+        if len(series) < 50:
             return 0.5
-        lags = range(2, min(max_lag, len(series) // 2))
-        tau = []
-        lag_values = []
-        for lag in lags:
-            if lag < 2:
+        if max_window is None:
+            max_window = len(series) // 4
+        if max_window < min_window + 2:
+            max_window = min(len(series)//2, 30)
+        # log-spaced windows
+        windows = np.unique(np.logspace(np.log10(min_window), np.log10(max_window),
+                                        num=15, dtype=int))
+        windows = windows[windows >= min_window]
+        flucts = []
+        for w in windows:
+            if w < 2 or len(series) < 2*w:
                 continue
-            n_chunks = len(series) // lag
-            if n_chunks < 2:
+            n_seg = len(series) // w
+            if n_seg < 2:
                 continue
-            chunks = np.array_split(series[:n_chunks * lag], n_chunks)
-            rs_values = []
-            for chunk in chunks:
-                if len(chunk) < 2:
+            rms = 0.0
+            for i in range(n_seg):
+                seg = series[i*w:(i+1)*w]
+                if len(seg) < 2:
                     continue
-                mean_chunk = np.mean(chunk)
-                cumsum = np.cumsum(chunk - mean_chunk)
-                R = np.max(cumsum) - np.min(cumsum)
-                S = np.std(chunk)
-                if S > 0:
-                    rs_values.append(R / S)
-            if rs_values:
-                rs_mean = np.mean(rs_values)
-                if rs_mean > 0:
-                    tau.append(rs_mean)
-                    lag_values.append(lag)
-        if len(tau) > 2:
-            log_lag = np.log(lag_values)
-            log_tau = np.log(tau)
-            hurst, _ = np.polyfit(log_lag, log_tau, 1)
-            return max(0, min(1, hurst))
-        return 0.5
+                x = np.arange(len(seg))
+                coeffs = np.polyfit(x, seg, 1)
+                trend = np.polyval(coeffs, x)
+                rms += np.std(seg - trend)
+            rms /= n_seg
+            flucts.append(rms)
+        if len(flucts) < 3:
+            return 0.5
+        log_w = np.log(windows[:len(flucts)])
+        log_f = np.log(flucts)
+        coeffs = np.polyfit(log_w, log_f, 1)
+        hurst = coeffs[0]
+        return max(0.0, min(1.0, hurst))
     except:
         return 0.5
 
@@ -339,15 +363,15 @@ def get_mean_reversion_probability_screenshot(row):
         half_life = row.get('Half_Life', 60)
         adf_p = row.get('ADF_PValue', 0.05)
         z_score = abs(row.get('Z_Score', 0))
-        
-        hurst_score = 1 if hurst < 0.5 else 0
+
+        hurst_score = get_hurst_score(hurst)
         cadf_score = get_cadf_score(row.get('CADF_Confidence', 0))
         corr_score = get_correlation_score(corr)
         net_score = hurst_score + cadf_score + corr_score
-        
+
         z_score_score = min(z_score / ZSCORE_ENTRY, 1.0)
         coint_score = 1 - min(coint_p / 0.05, 1.0)
-        
+
         if half_life <= 30:
             hl_score = 1.0
         elif half_life <= 60:
@@ -356,10 +380,10 @@ def get_mean_reversion_probability_screenshot(row):
             hl_score = 0.4
         else:
             hl_score = 0.1
-        
+
         total_score = (0.30 * net_score / 6 + 0.25 * coint_score + 
                        0.20 * hl_score + 0.15 * z_score_score + 0.10 * (1 - min(adf_p / 0.05, 1.0)))
-        
+
         return min(round(total_score * 100, 2), 100.0)
     except:
         return 50.0
@@ -370,13 +394,13 @@ def get_mean_reversion_rating_screenshot(row):
     coint = row.get('Cointegration_PValue', 0.05)
     corr = abs(row.get('Correlation', 0.7))
     net_score = row.get('Net_Score', 0)
-    
+
     score = 0
     if hurst < 0.5:
         score += 4
     else:
         score += 1
-    
+
     cadf_conf = row.get('CADF_Confidence', 0)
     if cadf_conf >= 99:
         score += 4
@@ -386,14 +410,14 @@ def get_mean_reversion_rating_screenshot(row):
         score += 2
     else:
         score += 1
-    
+
     if corr >= 0.80:
         score += 4
     elif corr >= 0.70:
         score += 3
     else:
         score += 1
-    
+
     if net_score >= 5:
         score += 4
     elif net_score >= 4:
@@ -402,7 +426,7 @@ def get_mean_reversion_rating_screenshot(row):
         score += 2
     else:
         score += 1
-    
+
     if score >= 14:
         return "Excellent"
     elif score >= 11:
@@ -416,7 +440,7 @@ def get_trade_quality_screenshot(row):
     net_score = row.get('Net_Score', 0)
     mr_prob = row.get('MeanReversion_Prob', 50)
     z_score = abs(row.get('Z_Score', 0))
-    
+
     if net_score >= 5:
         net_quality = 100
     elif net_score >= 4:
@@ -425,10 +449,10 @@ def get_trade_quality_screenshot(row):
         net_quality = 60
     else:
         net_quality = 30
-    
+
     z_quality = min(z_score / ZSCORE_ENTRY, 1.0) * 100
     combined = (0.5 * net_quality + 0.3 * mr_prob + 0.2 * z_quality)
-    
+
     if combined >= 85:
         return "A+"
     elif combined >= 75:
@@ -466,41 +490,49 @@ def analyze_pair(ticker1, ticker2, close_prices, volume_data):
     s2 = close_prices[ticker2]
     if len(s1) < 100 or len(s2) < 100:
         return None
-    
+
     ret1 = s1.pct_change().dropna()
     ret2 = s2.pct_change().dropna()
     if len(ret1) < 100 or len(ret2) < 100:
         return None
-    
-    corr = ret1.corr(ret2)
+
+    # ----- USE LAST 120 DAYS FOR CORRELATION (more dynamic) -----
+    ret1_last = ret1.tail(CORRELATION_DAYS)
+    ret2_last = ret2.tail(CORRELATION_DAYS)
+    if len(ret1_last) < 30 or len(ret2_last) < 30:
+        return None
+
+    corr = ret1_last.corr(ret2_last)
     if pd.isna(corr) or abs(corr) < CORRELATION_THRESHOLD:
         return None
-    
-    rolling_corr = ret1.rolling(window=ROLLING_WINDOW).corr(ret2)
+
+    # rolling correlation on last 120 days
+    rolling_corr = ret1_last.rolling(window=ROLLING_WINDOW).corr(ret2_last)
     if len(rolling_corr) > 0:
         rolling_corr_last = rolling_corr.iloc[-1]
         if pd.isna(rolling_corr_last) or abs(rolling_corr_last) < 0.5:
             return None
     else:
         return None
-    
+
+    # Cointegration
     try:
         score, p_value, _ = coint(s1, s2)
     except:
         return None
     if p_value > COINTEGRATION_THRESHOLD:
         return None
-    
+
     try:
         X = sm.add_constant(s1)
         model = sm.OLS(s2, X).fit()
         beta = model.params.iloc[1] if len(model.params) > 1 else 1.0
     except:
         beta, alpha = np.polyfit(s1.values, s2.values, 1)
-    
+
     if beta < BETA_MIN or beta > BETA_MAX:
         return None
-    
+
     spread = s1 - beta * s2
     try:
         adf_result = adfuller(spread.dropna(), autolag='AIC')
@@ -512,14 +544,14 @@ def analyze_pair(ticker1, ticker2, close_prices, volume_data):
         adf_stat = -2.0
         adf_pvalue = 0.10
         cadf_confidence = 0
-    
+
     if adf_pvalue > ADF_THRESHOLD:
         return None
-    
+
     annualized_vol = ret1.std() * np.sqrt(252)
     if annualized_vol > VOLATILITY_THRESHOLD:
         return None
-    
+
     try:
         vol1 = volume_data[ticker1].tail(20).mean()
         vol2 = volume_data[ticker2].tail(20).mean()
@@ -530,33 +562,33 @@ def analyze_pair(ticker1, ticker2, close_prices, volume_data):
 
     if len(spread) < ROLLING_WINDOW:
         return None
-    
+
     rolling_mean = spread.rolling(window=ROLLING_WINDOW).mean()
     rolling_std = spread.rolling(window=ROLLING_WINDOW).std()
     last_spread = spread.iloc[-1]
     last_mean = rolling_mean.iloc[-1]
     last_std = rolling_std.iloc[-1]
-    
+
     if pd.isna(last_mean) or pd.isna(last_std) or last_std == 0:
         return None
-    
+
     zscore = (last_spread - last_mean) / last_std
-    
+    abs_z = abs(zscore)
+
+    # ----- NEW: Hurst via DFA -----
     hurst = calculate_hurst_exponent(spread)
     half_life = calculate_half_life(spread)
-    
-    hurst_score = get_hurst_score(hurst)
-    cadf_score = get_cadf_score(cadf_confidence)
-    corr_score = get_correlation_score(abs(corr))
-    net_score = hurst_score + cadf_score + corr_score
-    
-    if net_score >= MIN_NET_SCORE and abs(zscore) > ZSCORE_ENTRY:
+
+    # ----- NEW: Net Score includes Z_extra -----
+    net_score = calculate_net_score(hurst, cadf_confidence, abs(corr), abs_z)
+
+    if net_score >= MIN_NET_SCORE and abs_z > ZSCORE_ENTRY:
         entry_status = "✅ ENTRY"
         action1, action2 = get_signal(zscore)
     else:
         entry_status = "⏳ WAIT"
         action1, action2 = 'NO TRADE', 'NO TRADE'
-    
+
     try:
         full_mean = spread.mean()
         full_std = spread.std()
@@ -568,7 +600,7 @@ def analyze_pair(ticker1, ticker2, close_prices, volume_data):
             zscore_percentile = 50.0
     except:
         zscore_percentile = 50.0
-    
+
     distance_pct = ((last_spread - last_mean) / last_mean) * 100 if last_mean != 0 else 0
     entry_spread = last_spread
     target_spread = last_mean
@@ -576,13 +608,14 @@ def analyze_pair(ticker1, ticker2, close_prices, volume_data):
     expected_move = abs(entry_spread - target_spread)
     expected_return_pct = (expected_move / abs(entry_spread)) * 100 if entry_spread != 0 else 0
     risk_reward = min(expected_move / (3 * last_std), 5.0) if last_std > 0 else 0
-    
+
     return {
         'Ticker1': ticker1, 'Ticker2': ticker2,
         'Correlation': round(corr, 4),
         'Rolling_Correlation': round(rolling_corr_last, 4),
         'Cointegration_PValue': round(p_value, 4),
         'Z_Score': round(zscore, 4),
+        'Abs_Z': round(abs_z, 4),          # new column for sorting
         'ZScore_Percentile': zscore_percentile,
         'Beta': round(beta, 4),
         'Volatility': round(annualized_vol, 4),
@@ -597,9 +630,9 @@ def analyze_pair(ticker1, ticker2, close_prices, volume_data):
         'CADF_Confidence': cadf_confidence,
         'ADF_Statistic': round(adf_stat, 4),
         'ADF_PValue': round(adf_pvalue, 4),
-        'Hurst_Score': hurst_score,
-        'CADF_Score': cadf_score,
-        'Correlation_Score': corr_score,
+        'Hurst_Score': get_hurst_score(hurst),
+        'CADF_Score': get_cadf_score(cadf_confidence),
+        'Correlation_Score': get_correlation_score(abs(corr)),
         'Net_Score': net_score,
         'Entry_Status': entry_status,
         'Action1': action1,
@@ -619,15 +652,17 @@ def analyze_pair(ticker1, ticker2, close_prices, volume_data):
 # ==================== MAIN ====================
 def main():
     print("=" * 80)
-    print("🚀 PROFESSIONAL PAIR TRADING SCANNER V17.2 - SCREENSHOT RULES")
+    print("🚀 PROFESSIONAL PAIR TRADING SCANNER V17.2 - SCREENSHOT RULES (UPDATED)")
     print("=" * 80)
     print("📋 SCREENSHOT RULES APPLIED:")
-    print(f"   • Hurst (<0.5 = 1, >=0.5 = 0)")
+    print(f"   • Hurst DFA: <0.6=1, 0.6-0.7=0.5, >=0.7=0")
     print(f"   • CADF (99%=3, 95%=2, 90%=1, <90%=0)")
     print(f"   • Correlation (>=80%=2, >=70%=1, <70%=0)")
+    print(f"   • Z-Extra: |Z|≥2.5→+2, |Z|≥2.0→+1")
     print(f"   • Net Score >= {MIN_NET_SCORE} for entry")
     print(f"   • Z-Score > +{ZSCORE_ENTRY} or < -{ZSCORE_ENTRY} for entry")
     print(f"   • Z-Score Window: {ROLLING_WINDOW} days")
+    print(f"   • Correlation using last {CORRELATION_DAYS} days (more dynamic)")
     print("=" * 80)
     print(f"📱 Telegram Alerts: {'✅ Enabled' if TELEGRAM_ENABLED else '❌ Disabled'}")
     print("=" * 80)
@@ -675,18 +710,19 @@ def main():
     os.makedirs(output_dir, exist_ok=True)
 
     df = pd.DataFrame(results)
-    
+
     if not df.empty:
         df['MeanReversion_Prob'] = df.apply(get_mean_reversion_probability_screenshot, axis=1)
         df['MeanReversion_Rating'] = df.apply(get_mean_reversion_rating_screenshot, axis=1)
         df['Position_Size'] = df.apply(get_position_size, axis=1)
         df['Trade_Quality'] = df.apply(get_trade_quality_screenshot, axis=1)
-        
-        df = df.sort_values(by=['Net_Score', 'Z_Score'], ascending=[False, False])
-        
+
+        # ----- NEW SORTING: by Net_Score then Abs_Z (largest absolute Z first) -----
+        df = df.sort_values(by=['Net_Score', 'Abs_Z'], ascending=[False, False])
+
         final_columns = [
             'Ticker1', 'Action1', 'Ticker2', 'Action2',
-            'Net_Score', 'Z_Score', 'Entry_Status',
+            'Net_Score', 'Z_Score', 'Abs_Z', 'Entry_Status',
             'Trade_Quality', 'MeanReversion_Rating', 'MeanReversion_Prob',
             'Hurst_Score', 'CADF_Score', 'Correlation_Score',
             'Hurst', 'CADF_Confidence', 'Correlation',
@@ -700,26 +736,26 @@ def main():
             'Avg_Volume_1', 'Avg_Volume_2',
             'ZScore_Window', 'Min_Net_Score_Required', 'ZScore_Entry_Threshold'
         ]
-        
+
         df_entry = df[df['Entry_Status'] == '✅ ENTRY']
         df_wait = df[df['Entry_Status'] == '⏳ WAIT']
-        
+
         df[final_columns].to_excel(f"{output_dir}/pair_signals_final.xlsx", index=False)
         print(f"    ✓ pair_signals_final.xlsx ({len(df):,} pairs)")
-        
+
         if not df_entry.empty:
             df_entry[final_columns].to_excel(f"{output_dir}/pair_signals_entry.xlsx", index=False)
             print(f"    ✓ pair_signals_entry.xlsx ({len(df_entry):,} ENTRY pairs)")
-            
+
             # ===== TELEGRAM ALERT =====
             send_telegram_alert(df_entry)
             print("    📱 Telegram alert sent!")
-        
+
         if not df_wait.empty:
             df_wait[final_columns].to_excel(f"{output_dir}/pair_signals_wait.xlsx", index=False)
             print(f"    ✓ pair_signals_wait.xlsx ({len(df_wait):,} WAIT pairs)")
-        
-        df_top10 = df_entry.nlargest(10, ['Net_Score', 'MeanReversion_Prob']) if not df_entry.empty else df.nlargest(10, ['Net_Score', 'MeanReversion_Prob'])
+
+        df_top10 = df_entry.nlargest(10, ['Net_Score', 'Abs_Z']) if not df_entry.empty else df.nlargest(10, ['Net_Score', 'Abs_Z'])
         df_top10[final_columns].to_excel(f"{output_dir}/pair_signals_top10.xlsx", index=False)
         print(f"    ✓ pair_signals_top10.xlsx ({len(df_top10)} best opportunities)")
 
@@ -738,19 +774,19 @@ def main():
     print(f"    Stocks analyzed: {len(close_prices.columns)}")
     print(f"    Pairs tested: {total_pairs:,}")
     print(f"    Qualified pairs: {len(results):,}")
-    
+
     if not df.empty:
         entry_count = len(df[df['Entry_Status'] == '✅ ENTRY'])
         print(f"    ENTRY PAIRS: {entry_count:,}")
-        
+
         if entry_count > 0:
-            print("\n📈 TOP ENTRY PAIRS:")
-            top = df[df['Entry_Status'] == '✅ ENTRY'].nlargest(5, ['Net_Score', 'Z_Score'])[
+            print("\n📈 TOP ENTRY PAIRS (sorted by Net_Score + Abs_Z):")
+            top = df[df['Entry_Status'] == '✅ ENTRY'].nlargest(5, ['Net_Score', 'Abs_Z'])[
                 ['Ticker1', 'Action1', 'Ticker2', 'Action2', 
-                 'Net_Score', 'Z_Score', 'Trade_Quality']
+                 'Net_Score', 'Z_Score', 'Abs_Z', 'Trade_Quality']
             ]
             for _, row in top.iterrows():
-                print(f"    {row['Ticker1']:15} {row['Action1']:4} {row['Ticker2']:15} {row['Action2']:4} | Net={row['Net_Score']} | Z={row['Z_Score']:.2f} | Quality={row['Trade_Quality']}")
+                print(f"    {row['Ticker1']:15} {row['Action1']:4} {row['Ticker2']:15} {row['Action2']:4} | Net={row['Net_Score']} | Z={row['Z_Score']:.2f} | AbsZ={row['Abs_Z']:.2f} | Quality={row['Trade_Quality']}")
     else:
         print("\n💡 No final pairs found. Try lowering thresholds.")
 
