@@ -5,6 +5,8 @@ Professional Pair Trading Scanner V17.2 - SCREENSHOT RULES with TELEGRAM ALERT
 - Telegram Alerts for Entry Pairs
 - IMPROVED: Sector filter added (BEFORE correlation)
 - DEBUG_MODE: Filter-wise pair count
+- Z-Score Entry fixed at ±2.0 (as per user request)
+- Correlation relaxed to 0.55, Cointegration to 0.15
 """
 
 import pandas as pd
@@ -110,11 +112,11 @@ def calculate_net_score(hurst, cadf_confidence, corr, abs_z):
             get_correlation_score(corr) +
             z_extra)
 
-# ==================== HARD FILTERS ====================
-CORRELATION_THRESHOLD = 0.70
-COINTEGRATION_THRESHOLD = 0.10
-ZSCORE_ENTRY = 1.65
-ZSCORE_THRESHOLD = 1.65
+# ==================== HARD FILTERS (UPDATED) ====================
+CORRELATION_THRESHOLD = 0.55          # 🔥 0.70 થી ઘટાડીને 0.55 (વધુ પેર્સ આગળ વધે)
+COINTEGRATION_THRESHOLD = 0.15        # 🔥 0.10 થી થોડો ઢીલો
+ZSCORE_ENTRY = 2.0                    # 🔥 USER REQUEST: ±2.0 જ રાખ્યું
+ZSCORE_THRESHOLD = 2.0                # 🔥 USER REQUEST: ±2.0 જ રાખ્યું
 MIN_NET_SCORE = 3
 ROLLING_WINDOW = 30
 ADF_THRESHOLD = 0.10
@@ -645,7 +647,7 @@ def main():
     print(f"   • Correlation (>=80%=2, >=70%=1, <70%=0)")
     print(f"   • Z-Extra: |Z|≥2.5→+2, |Z|≥2.0→+1")
     print(f"   • Net Score >= {MIN_NET_SCORE} for entry")
-    print(f"   • Z-Score > +{ZSCORE_ENTRY} or < -{ZSCORE_ENTRY} for entry")
+    print(f"   • Z-Score > +{ZSCORE_ENTRY} or < -{ZSCORE_ENTRY} for entry (FIXED ±2.0)")
     print(f"   • Correlation using last {CORRELATION_DAYS} days")
     print("=" * 80)
     print(f"🔍 DEBUG MODE: {'✅ ENABLED' if DEBUG_MODE else '❌ DISABLED'}")
@@ -710,9 +712,9 @@ def main():
         print(f"🔄 Total pairs tested              : {counts['Total']:,}")
         print(f"❌ Failed at Sector (same sector)  : {counts['Sector']:,}")
         print(f"❌ Failed at Length/Data           : {counts['Length']:,}")
-        print(f"❌ Failed at Correlation (≥0.70)   : {counts['Correlation']:,}")
+        print(f"❌ Failed at Correlation (≥{CORRELATION_THRESHOLD})   : {counts['Correlation']:,}")
         print(f"❌ Failed at Rolling Corr (≥0.50)  : {counts['RollCorr']:,}")
-        print(f"❌ Failed at Cointegration (p≤0.10): {counts['Cointegration']:,}")
+        print(f"❌ Failed at Cointegration (p≤{COINTEGRATION_THRESHOLD}): {counts['Cointegration']:,}")
         print(f"❌ Failed at Beta (0.5-1.5)        : {counts['Beta']:,}")
         print(f"❌ Failed at ADF (p≤0.10)          : {counts['ADF']:,}")
         print(f"❌ Failed at Volatility (≤0.60)    : {counts['Volatility']:,}")
