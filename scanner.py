@@ -3,8 +3,8 @@ Professional Pair Trading Scanner V17.2 - SCREENSHOT RULES with TELEGRAM ALERT
 ===============================================================================
 - Screenshot Scoring Rules
 - Telegram Alerts for Entry Pairs
-- IMPROVED: Hurst DFA, dynamic scoring, abs(Z) sorting, 1.65 entry, 120-day corr
-- NEW: DEBUG_MODE - Filter-wise pair count to find the real bottleneck!
+- IMPROVED: Sector filter added (BEFORE correlation)
+- DEBUG_MODE: Filter-wise pair count
 """
 
 import pandas as pd
@@ -20,6 +20,15 @@ import requests
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import warnings
 warnings.filterwarnings('ignore')
+
+# ==================== IMPORT SECTOR MAP ====================
+try:
+    from sector_map import get_sector
+except ImportError:
+    # Fallback if sector_map.py is missing
+    def get_sector(ticker):
+        return None
+    print("⚠️ sector_map.py not found. Sector filter will be disabled.")
 
 # ==================== CONFIGURATION ====================
 DEBUG_MODE = True  # <--- TRUE કરો એટલે દરેક ફિલ્ટર પછી Pairsની ગણતરી print થશે
@@ -446,12 +455,19 @@ def get_signal(zscore):
     else:
         return 'NO TRADE', 'NO TRADE'
 
-# ==================== PAIR ANALYSIS (DEBUG VERSION) ====================
+# ==================== PAIR ANALYSIS (DEBUG VERSION WITH SECTOR) ====================
 def analyze_pair_debug(ticker1, ticker2, close_prices, volume_data):
     """
     Returns: (result_dict, filter_stage) 
-    filter_stage: 'Pass', 'Length', 'Correlation', 'RollCorr', 'Cointegration', 'Beta', 'ADF', 'Volatility', 'Liquidity'
+    filter_stage: 'Pass', 'Sector', 'Length', 'Correlation', 'RollCorr', 'Cointegration', 'Beta', 'ADF', 'Volatility', 'Liquidity'
     """
+    # ----- FILTER 0: SECTOR (BEFORE CORRELATION) -----
+    # ticker1, ticker2 are without '.NS', so add it for sector lookup
+    sector1 = get_sector(ticker1 + ".NS")
+    sector2 = get_sector(ticker2 + ".NS")
+    if sector1 is None or sector2 is None or sector1 != sector2:
+        return None, "Sector"
+
     s1 = close_prices[ticker1]
     s2 = close_prices[ticker2]
     
@@ -620,9 +636,10 @@ def analyze_pair_debug(ticker1, ticker2, close_prices, volume_data):
 # ==================== MAIN ====================
 def main():
     print("=" * 80)
-    print("🚀 PROFESSIONAL PAIR TRADING SCANNER V17.2 - DEBUG MODE")
+    print("🚀 PROFESSIONAL PAIR TRADING SCANNER V17.2 - WITH SECTOR FILTER")
     print("=" * 80)
     print("📋 SCREENSHOT RULES APPLIED:")
+    print(f"   • Sector filter (SAME sector required)")
     print(f"   • Hurst DFA: <0.6=1, 0.6-0.7=0.5, >=0.7=0")
     print(f"   • CADF (99%=3, 95%=2, 90%=1, <90%=0)")
     print(f"   • Correlation (>=80%=2, >=70%=1, <70%=0)")
@@ -663,6 +680,7 @@ def main():
         # Initialize counters
         counts = {
             'Total': total_pairs,
+            'Sector': 0,
             'Length': 0,
             'Correlation': 0,
             'RollCorr': 0,
@@ -690,6 +708,7 @@ def main():
         print("📊 FILTER-WISE PAIR COUNT REPORT:")
         print("="*60)
         print(f"🔄 Total pairs tested              : {counts['Total']:,}")
+        print(f"❌ Failed at Sector (same sector)  : {counts['Sector']:,}")
         print(f"❌ Failed at Length/Data           : {counts['Length']:,}")
         print(f"❌ Failed at Correlation (≥0.70)   : {counts['Correlation']:,}")
         print(f"❌ Failed at Rolling Corr (≥0.50)  : {counts['RollCorr']:,}")
@@ -704,6 +723,7 @@ def main():
         
         # Identify bottleneck
         filter_counts = {
+            'Sector': counts['Sector'],
             'Correlation': counts['Correlation'],
             'Rolling Corr': counts['RollCorr'],
             'Cointegration': counts['Cointegration'],
