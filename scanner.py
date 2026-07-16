@@ -4,6 +4,7 @@ Professional Pair Trading Scanner V17.2 - SCREENSHOT RULES with TELEGRAM ALERT
 - Screenshot Scoring Rules
 - Telegram Alerts for Entry Pairs
 - IMPROVED: Hurst DFA, dynamic scoring, abs(Z) sorting, 1.65 entry, 120-day corr
+- NEW: DEBUG_MODE - Filter-wise pair count to find the real bottleneck!
 """
 
 import pandas as pd
@@ -20,6 +21,9 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import warnings
 warnings.filterwarnings('ignore')
 
+# ==================== CONFIGURATION ====================
+DEBUG_MODE = True  # <--- TRUE કરો એટલે દરેક ફિલ્ટર પછી Pairsની ગણતરી print થશે
+
 # ==================== TELEGRAM ====================
 try:
     from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, TELEGRAM_ENABLED
@@ -29,17 +33,12 @@ except ImportError:
     TELEGRAM_ENABLED = True
 
 def send_telegram_alert(pairs_df):
-    """Telegram પર એન્ટ્રી સિગ્નલ મોકલો"""
     if not TELEGRAM_ENABLED or not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
-        print("⚠️ Telegram not configured")
         return
-
     if pairs_df.empty:
         return
 
-    message = "🚨 *PAIRS TRADING ALERT* 🚨\n"
-    message += "=" * 30 + "\n\n"
-
+    message = "🚨 *PAIRS TRADING ALERT* 🚨\n" + "=" * 30 + "\n\n"
     count = 0
     for _, row in pairs_df.iterrows():
         if count >= 10:
@@ -56,24 +55,16 @@ def send_telegram_alert(pairs_df):
         return
 
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
-    payload = {
-        'chat_id': TELEGRAM_CHAT_ID,
-        'text': message,
-        'parse_mode': 'Markdown'
-    }
-
+    payload = {'chat_id': TELEGRAM_CHAT_ID, 'text': message, 'parse_mode': 'Markdown'}
     try:
         response = requests.post(url, data=payload, timeout=10)
         if response.status_code == 200:
             print("✅ Telegram alert sent!")
-        else:
-            print(f"⚠️ Telegram failed: {response.text}")
     except Exception as e:
         print(f"⚠️ Telegram error: {e}")
 
 # ==================== SCREENSHOT SCORING RULES ====================
 def get_hurst_score(hurst):
-    """Hurst < 0.6 → 1, 0.6–0.7 → 0.5, else 0 (softer than original)"""
     if hurst < 0.60:
         return 1
     elif hurst < 0.70:
@@ -100,7 +91,6 @@ def get_correlation_score(corr):
         return 0
 
 def calculate_net_score(hurst, cadf_confidence, corr, abs_z):
-    """Net Score = Hurst + CADF + Corr + Z_extra (Z_extra: |Z|≥2.5→2, |Z|≥2.0→1)"""
     z_extra = 0
     if abs_z >= 2.5:
         z_extra = 2
@@ -112,9 +102,9 @@ def calculate_net_score(hurst, cadf_confidence, corr, abs_z):
             z_extra)
 
 # ==================== HARD FILTERS ====================
-CORRELATION_THRESHOLD = 0.70          # base correlation (120-day)
+CORRELATION_THRESHOLD = 0.70
 COINTEGRATION_THRESHOLD = 0.10
-ZSCORE_ENTRY = 1.65                   # lowered from 2.0
+ZSCORE_ENTRY = 1.65
 ZSCORE_THRESHOLD = 1.65
 MIN_NET_SCORE = 3
 ROLLING_WINDOW = 30
@@ -124,52 +114,34 @@ BETA_MAX = 1.50
 VOLATILITY_THRESHOLD = 0.60
 LIQUIDITY_THRESHOLD = 50000
 USE_MOCK_API = True
-CORRELATION_DAYS = 120                # new: last 120 days for correlation
+CORRELATION_DAYS = 120
 
 # ==================== SMARTAPI MOCK ====================
 if USE_MOCK_API:
     class SmartConnect:
-        def __init__(self, api_key=None):
-            pass
-        def generateSession(self, clientCode, password, totp):
-            return {'data': {'jwtToken': 'mock'}}
-        def getfeedToken(self):
-            return 'mock'
-        def getProfile(self, refresh):
-            return {'data': {'name': 'Mock User'}}
-        def ltpData(self, exchange, symbol, token):
-            import random
-            return {'data': {'ltp': round(random.uniform(100, 500), 2)}}
-        def placeOrder(self, params):
-            import time
-            return f"MOCK_ORDER_{int(time.time())}"
-        def searchScrip(self, exchange, symbol):
-            return {'data': [{'symbol': symbol, 'token': 'mock'}]}
+        def __init__(self, api_key=None): pass
+        def generateSession(self, clientCode, password, totp): return {'data': {'jwtToken': 'mock'}}
+        def getfeedToken(self): return 'mock'
+        def getProfile(self, refresh): return {'data': {'name': 'Mock User'}}
+        def ltpData(self, exchange, symbol, token): return {'data': {'ltp': 100.0}}
+        def placeOrder(self, params): return f"MOCK_ORDER_{int(datetime.now().timestamp())}"
+        def searchScrip(self, exchange, symbol): return {'data': [{'symbol': symbol, 'token': 'mock'}]}
 else:
     try:
         from smartapi import SmartConnect
     except ImportError:
         class SmartConnect:
-            def __init__(self, api_key=None):
-                pass
-            def generateSession(self, clientCode, password, totp):
-                return {'data': {'jwtToken': 'mock'}}
-            def getfeedToken(self):
-                return 'mock'
-            def getProfile(self, refresh):
-                return {'data': {'name': 'Mock User'}}
-            def ltpData(self, exchange, symbol, token):
-                import random
-                return {'data': {'ltp': round(random.uniform(100, 500), 2)}}
-            def placeOrder(self, params):
-                import time
-                return f"MOCK_ORDER_{int(time.time())}"
-            def searchScrip(self, exchange, symbol):
-                return {'data': [{'symbol': symbol, 'token': 'mock'}]}
+            def __init__(self, api_key=None): pass
+            def generateSession(self, clientCode, password, totp): return {'data': {'jwtToken': 'mock'}}
+            def getfeedToken(self): return 'mock'
+            def getProfile(self, refresh): return {'data': {'name': 'Mock User'}}
+            def ltpData(self, exchange, symbol, token): return {'data': {'ltp': 100.0}}
+            def placeOrder(self, params): return f"MOCK_ORDER_{int(datetime.now().timestamp())}"
+            def searchScrip(self, exchange, symbol): return {'data': [{'symbol': symbol, 'token': 'mock'}]}
 
 # ==================== F&O STOCKS ====================
 def get_fno_stocks_from_nse():
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+    headers = {"User-Agent": "Mozilla/5.0"}
     for days_back in range(0, 10):
         date = datetime.now() - timedelta(days=days_back)
         date_str = date.strftime("%Y%m%d")
@@ -299,12 +271,7 @@ def calculate_half_life(spread):
     except:
         return float('inf')
 
-# ------------- NEW: DFA based Hurst (better for short-term) -------------
 def calculate_hurst_exponent(price_series, min_window=10, max_window=None):
-    """
-    Detrended Fluctuation Analysis (DFA) – more accurate than R/S for short series.
-    Returns Hurst exponent between 0 and 1.
-    """
     try:
         series = price_series.dropna().values
         if len(series) < 50:
@@ -313,7 +280,6 @@ def calculate_hurst_exponent(price_series, min_window=10, max_window=None):
             max_window = len(series) // 4
         if max_window < min_window + 2:
             max_window = min(len(series)//2, 30)
-        # log-spaced windows
         windows = np.unique(np.logspace(np.log10(min_window), np.log10(max_window),
                                         num=15, dtype=int))
         windows = windows[windows >= min_window]
@@ -391,7 +357,6 @@ def get_mean_reversion_probability_screenshot(row):
 def get_mean_reversion_rating_screenshot(row):
     half_life = row.get('Half_Life', 60)
     hurst = row.get('Hurst', 0.5)
-    coint = row.get('Cointegration_PValue', 0.05)
     corr = abs(row.get('Correlation', 0.7))
     net_score = row.get('Net_Score', 0)
 
@@ -400,7 +365,6 @@ def get_mean_reversion_rating_screenshot(row):
         score += 4
     else:
         score += 1
-
     cadf_conf = row.get('CADF_Confidence', 0)
     if cadf_conf >= 99:
         score += 4
@@ -410,14 +374,12 @@ def get_mean_reversion_rating_screenshot(row):
         score += 2
     else:
         score += 1
-
     if corr >= 0.80:
         score += 4
     elif corr >= 0.70:
         score += 3
     else:
         score += 1
-
     if net_score >= 5:
         score += 4
     elif net_score >= 4:
@@ -484,55 +446,61 @@ def get_signal(zscore):
     else:
         return 'NO TRADE', 'NO TRADE'
 
-# ==================== PAIR ANALYSIS ====================
-def analyze_pair(ticker1, ticker2, close_prices, volume_data):
+# ==================== PAIR ANALYSIS (DEBUG VERSION) ====================
+def analyze_pair_debug(ticker1, ticker2, close_prices, volume_data):
+    """
+    Returns: (result_dict, filter_stage) 
+    filter_stage: 'Pass', 'Length', 'Correlation', 'RollCorr', 'Cointegration', 'Beta', 'ADF', 'Volatility', 'Liquidity'
+    """
     s1 = close_prices[ticker1]
     s2 = close_prices[ticker2]
+    
+    # ----- FILTER 1: Length -----
     if len(s1) < 100 or len(s2) < 100:
-        return None
+        return None, 'Length'
 
     ret1 = s1.pct_change().dropna()
     ret2 = s2.pct_change().dropna()
     if len(ret1) < 100 or len(ret2) < 100:
-        return None
+        return None, 'Length'
 
-    # ----- USE LAST 120 DAYS FOR CORRELATION (more dynamic) -----
+    # ----- FILTER 2: Correlation (120 days) -----
     ret1_last = ret1.tail(CORRELATION_DAYS)
     ret2_last = ret2.tail(CORRELATION_DAYS)
     if len(ret1_last) < 30 or len(ret2_last) < 30:
-        return None
+        return None, 'Length'
 
     corr = ret1_last.corr(ret2_last)
     if pd.isna(corr) or abs(corr) < CORRELATION_THRESHOLD:
-        return None
+        return None, 'Correlation'
 
-    # rolling correlation on last 120 days
+    # ----- FILTER 3: Rolling Correlation -----
     rolling_corr = ret1_last.rolling(window=ROLLING_WINDOW).corr(ret2_last)
-    if len(rolling_corr) > 0:
-        rolling_corr_last = rolling_corr.iloc[-1]
-        if pd.isna(rolling_corr_last) or abs(rolling_corr_last) < 0.5:
-            return None
-    else:
-        return None
+    if len(rolling_corr) == 0:
+        return None, 'RollCorr'
+    rolling_corr_last = rolling_corr.iloc[-1]
+    if pd.isna(rolling_corr_last) or abs(rolling_corr_last) < 0.5:
+        return None, 'RollCorr'
 
-    # Cointegration
+    # ----- FILTER 4: Cointegration -----
     try:
         score, p_value, _ = coint(s1, s2)
     except:
-        return None
+        return None, 'Cointegration'
     if p_value > COINTEGRATION_THRESHOLD:
-        return None
+        return None, 'Cointegration'
 
+    # ----- FILTER 5: Beta -----
     try:
         X = sm.add_constant(s1)
         model = sm.OLS(s2, X).fit()
         beta = model.params.iloc[1] if len(model.params) > 1 else 1.0
     except:
         beta, alpha = np.polyfit(s1.values, s2.values, 1)
-
     if beta < BETA_MIN or beta > BETA_MAX:
-        return None
+        return None, 'Beta'
 
+    # ----- FILTER 6: ADF / CADF -----
     spread = s1 - beta * s2
     try:
         adf_result = adfuller(spread.dropna(), autolag='AIC')
@@ -541,27 +509,28 @@ def analyze_pair(ticker1, ticker2, close_prices, volume_data):
         critical_values = adf_result[4]
         cadf_confidence = get_cadf_confidence(adf_stat, critical_values)
     except:
-        adf_stat = -2.0
         adf_pvalue = 0.10
         cadf_confidence = 0
-
     if adf_pvalue > ADF_THRESHOLD:
-        return None
+        return None, 'ADF'
 
+    # ----- FILTER 7: Volatility -----
     annualized_vol = ret1.std() * np.sqrt(252)
     if annualized_vol > VOLATILITY_THRESHOLD:
-        return None
+        return None, 'Volatility'
 
+    # ----- FILTER 8: Liquidity -----
     try:
         vol1 = volume_data[ticker1].tail(20).mean()
         vol2 = volume_data[ticker2].tail(20).mean()
         if vol1 < LIQUIDITY_THRESHOLD or vol2 < LIQUIDITY_THRESHOLD:
-            return None
+            return None, 'Liquidity'
     except:
-        return None
+        return None, 'Liquidity'
 
+    # ----- IF PASSED ALL FILTERS, COMPUTE FINAL STATS -----
     if len(spread) < ROLLING_WINDOW:
-        return None
+        return None, 'Length'
 
     rolling_mean = spread.rolling(window=ROLLING_WINDOW).mean()
     rolling_std = spread.rolling(window=ROLLING_WINDOW).std()
@@ -570,16 +539,14 @@ def analyze_pair(ticker1, ticker2, close_prices, volume_data):
     last_std = rolling_std.iloc[-1]
 
     if pd.isna(last_mean) or pd.isna(last_std) or last_std == 0:
-        return None
+        return None, 'Length'
 
     zscore = (last_spread - last_mean) / last_std
     abs_z = abs(zscore)
 
-    # ----- NEW: Hurst via DFA -----
     hurst = calculate_hurst_exponent(spread)
     half_life = calculate_half_life(spread)
 
-    # ----- NEW: Net Score includes Z_extra -----
     net_score = calculate_net_score(hurst, cadf_confidence, abs(corr), abs_z)
 
     if net_score >= MIN_NET_SCORE and abs_z > ZSCORE_ENTRY:
@@ -609,13 +576,13 @@ def analyze_pair(ticker1, ticker2, close_prices, volume_data):
     expected_return_pct = (expected_move / abs(entry_spread)) * 100 if entry_spread != 0 else 0
     risk_reward = min(expected_move / (3 * last_std), 5.0) if last_std > 0 else 0
 
-    return {
+    result = {
         'Ticker1': ticker1, 'Ticker2': ticker2,
         'Correlation': round(corr, 4),
         'Rolling_Correlation': round(rolling_corr_last, 4),
         'Cointegration_PValue': round(p_value, 4),
         'Z_Score': round(zscore, 4),
-        'Abs_Z': round(abs_z, 4),          # new column for sorting
+        'Abs_Z': round(abs_z, 4),
         'ZScore_Percentile': zscore_percentile,
         'Beta': round(beta, 4),
         'Volatility': round(annualized_vol, 4),
@@ -648,11 +615,12 @@ def analyze_pair(ticker1, ticker2, close_prices, volume_data):
         'ZScore_Entry_Threshold': ZSCORE_ENTRY,
         'ZScore_Window': ROLLING_WINDOW
     }
+    return result, 'Pass'
 
 # ==================== MAIN ====================
 def main():
     print("=" * 80)
-    print("🚀 PROFESSIONAL PAIR TRADING SCANNER V17.2 - SCREENSHOT RULES (UPDATED)")
+    print("🚀 PROFESSIONAL PAIR TRADING SCANNER V17.2 - DEBUG MODE")
     print("=" * 80)
     print("📋 SCREENSHOT RULES APPLIED:")
     print(f"   • Hurst DFA: <0.6=1, 0.6-0.7=0.5, >=0.7=0")
@@ -661,10 +629,9 @@ def main():
     print(f"   • Z-Extra: |Z|≥2.5→+2, |Z|≥2.0→+1")
     print(f"   • Net Score >= {MIN_NET_SCORE} for entry")
     print(f"   • Z-Score > +{ZSCORE_ENTRY} or < -{ZSCORE_ENTRY} for entry")
-    print(f"   • Z-Score Window: {ROLLING_WINDOW} days")
-    print(f"   • Correlation using last {CORRELATION_DAYS} days (more dynamic)")
+    print(f"   • Correlation using last {CORRELATION_DAYS} days")
     print("=" * 80)
-    print(f"📱 Telegram Alerts: {'✅ Enabled' if TELEGRAM_ENABLED else '❌ Disabled'}")
+    print(f"🔍 DEBUG MODE: {'✅ ENABLED' if DEBUG_MODE else '❌ DISABLED'}")
     print("=" * 80)
 
     if USE_MOCK_API:
@@ -679,33 +646,93 @@ def main():
         return
 
     print(f"\n✅ Loaded {len(close_prices.columns)} stocks")
-
-    if len(close_prices.columns) < 2:
+    tickers = list(close_prices.columns)
+    
+    if len(tickers) < 2:
         print("❌ Need at least 2 stocks")
         return
 
-    tickers = list(close_prices.columns)
-    total_pairs = len(tickers) * (len(tickers) - 1) // 2
-
-    print(f"\n🔍 Testing {total_pairs:,} pairs...")
-    print("    ⏳ This may take 5-10 minutes...")
-
     pairs = [(tickers[i], tickers[j]) for i in range(len(tickers)) for j in range(i+1, len(tickers))]
-    results = []
-
-    with ThreadPoolExecutor(max_workers=8) as executor:
-        futures = {executor.submit(analyze_pair, t1, t2, close_prices, volume_data): (t1, t2) for t1, t2 in pairs}
-        processed = 0
-        for future in as_completed(futures):
-            result = future.result()
-            if result:
+    total_pairs = len(pairs)
+    
+    if DEBUG_MODE:
+        print("\n" + "="*60)
+        print("🔍 DEBUG: Running sequential scan to find filter bottlenecks...")
+        print("="*60)
+        
+        # Initialize counters
+        counts = {
+            'Total': total_pairs,
+            'Length': 0,
+            'Correlation': 0,
+            'RollCorr': 0,
+            'Cointegration': 0,
+            'Beta': 0,
+            'ADF': 0,
+            'Volatility': 0,
+            'Liquidity': 0,
+            'Passed': 0
+        }
+        results = []
+        
+        for i, (t1, t2) in enumerate(pairs):
+            if (i+1) % 1000 == 0:
+                print(f"    Processing pair {i+1}/{total_pairs}...")
+            result, stage = analyze_pair_debug(t1, t2, close_prices, volume_data)
+            if stage != 'Pass':
+                counts[stage] += 1
+            else:
+                counts['Passed'] += 1
                 results.append(result)
-            processed += 1
-            if processed % 500 == 0 or processed == total_pairs:
-                print(f"    Processed {processed:,}/{total_pairs:,} pairs ({len(results)} found)")
+        
+        # Print DEBUG report
+        print("\n" + "="*60)
+        print("📊 FILTER-WISE PAIR COUNT REPORT:")
+        print("="*60)
+        print(f"🔄 Total pairs tested              : {counts['Total']:,}")
+        print(f"❌ Failed at Length/Data           : {counts['Length']:,}")
+        print(f"❌ Failed at Correlation (≥0.70)   : {counts['Correlation']:,}")
+        print(f"❌ Failed at Rolling Corr (≥0.50)  : {counts['RollCorr']:,}")
+        print(f"❌ Failed at Cointegration (p≤0.10): {counts['Cointegration']:,}")
+        print(f"❌ Failed at Beta (0.5-1.5)        : {counts['Beta']:,}")
+        print(f"❌ Failed at ADF (p≤0.10)          : {counts['ADF']:,}")
+        print(f"❌ Failed at Volatility (≤0.60)    : {counts['Volatility']:,}")
+        print(f"❌ Failed at Liquidity (≥50k)      : {counts['Liquidity']:,}")
+        print("-" * 60)
+        print(f"✅ FINAL QUALIFIED PAIRS            : {counts['Passed']:,}")
+        print("="*60)
+        
+        # Identify bottleneck
+        filter_counts = {
+            'Correlation': counts['Correlation'],
+            'Rolling Corr': counts['RollCorr'],
+            'Cointegration': counts['Cointegration'],
+            'Beta': counts['Beta'],
+            'ADF': counts['ADF'],
+            'Volatility': counts['Volatility'],
+            'Liquidity': counts['Liquidity']
+        }
+        max_filter = max(filter_counts, key=filter_counts.get)
+        print(f"\n💡 🚨 MOST AGGRESSIVE FILTER: '{max_filter}' (killed {filter_counts[max_filter]:,} pairs)")
+        print("   👉 આ ફિલ્ટરને હળવું કરવાથી સૌથી વધુ નવા પેર્સ મળશે.")
+        print("="*60 + "\n")
+        
+    else:
+        # Normal parallel mode (if debug is off)
+        print(f"\n🔍 Testing {total_pairs:,} pairs in parallel...")
+        results = []
+        with ThreadPoolExecutor(max_workers=8) as executor:
+            futures = {executor.submit(analyze_pair, t1, t2, close_prices, volume_data): (t1, t2) for t1, t2 in pairs}
+            processed = 0
+            for future in as_completed(futures):
+                result = future.result()
+                if result:
+                    results.append(result)
+                processed += 1
+                if processed % 500 == 0 or processed == total_pairs:
+                    print(f"    Processed {processed:,}/{total_pairs:,} pairs ({len(results)} found)")
 
-    print(f"\n✅ Found {len(results)} qualified pairs")
-
+    # ---------- EXPORT RESULTS ----------
     output_dir = "output"
     os.makedirs(output_dir, exist_ok=True)
 
@@ -717,7 +744,7 @@ def main():
         df['Position_Size'] = df.apply(get_position_size, axis=1)
         df['Trade_Quality'] = df.apply(get_trade_quality_screenshot, axis=1)
 
-        # ----- NEW SORTING: by Net_Score then Abs_Z (largest absolute Z first) -----
+        # Sort by Net_Score then Abs_Z
         df = df.sort_values(by=['Net_Score', 'Abs_Z'], ascending=[False, False])
 
         final_columns = [
@@ -746,8 +773,6 @@ def main():
         if not df_entry.empty:
             df_entry[final_columns].to_excel(f"{output_dir}/pair_signals_entry.xlsx", index=False)
             print(f"    ✓ pair_signals_entry.xlsx ({len(df_entry):,} ENTRY pairs)")
-
-            # ===== TELEGRAM ALERT =====
             send_telegram_alert(df_entry)
             print("    📱 Telegram alert sent!")
 
@@ -780,7 +805,7 @@ def main():
         print(f"    ENTRY PAIRS: {entry_count:,}")
 
         if entry_count > 0:
-            print("\n📈 TOP ENTRY PAIRS (sorted by Net_Score + Abs_Z):")
+            print("\n📈 TOP ENTRY PAIRS:")
             top = df[df['Entry_Status'] == '✅ ENTRY'].nlargest(5, ['Net_Score', 'Abs_Z'])[
                 ['Ticker1', 'Action1', 'Ticker2', 'Action2', 
                  'Net_Score', 'Z_Score', 'Abs_Z', 'Trade_Quality']
