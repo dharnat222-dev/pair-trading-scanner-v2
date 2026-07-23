@@ -4,7 +4,13 @@ on:
   push:
     branches: [ main, master ]
   schedule:
-    - cron: '0 3 * * *'     # Daily at 3:00 AM UTC
+    # ભારતીય સમય (IST) મુજબ:
+    # 9:20 AM → UTC 3:50
+    # 11:20 AM → UTC 5:50
+    # 1:20 PM  → UTC 7:50
+    # 3:20 PM  → UTC 9:50
+    # 1-5 = સોમવાર-શુક્રવાર (ફક્ત ટ્રેડિંગ દિવસો)
+    - cron: '50 3,5,7,9 * * 1-5'
   workflow_dispatch:
 
 jobs:
