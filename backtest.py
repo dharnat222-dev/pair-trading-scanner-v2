@@ -1,4 +1,4 @@
- """
+"""
 Professional Pair Trading Backtester V17.2 - ALIGNED WITH SCANNER
 ==================================================================
 - Uses EXACT SAME filters as scanner.py (Corr 0.55, Cointegration 0.15, etc.)
