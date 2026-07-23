@@ -1,13 +1,10 @@
 """
-Professional Pair Trading Scanner V17.2 - SCREENSHOT RULES with TELEGRAM ALERT
+Professional Pair Trading Scanner V17.2 - GITHUB ACTIONS READY
 ===============================================================================
 - Screenshot Scoring Rules
-- Telegram Alerts for Entry Pairs (with CLEAR BUY/SELL ticker names)
-- IMPROVED: Sector filter added (BEFORE correlation)
-- DEBUG_MODE: Filter-wise pair count
-- Z-Score Entry fixed at ±2.0 (as per user request)
-- Correlation relaxed to 0.55, Cointegration to 0.15
-- NEW: Auto-schedule (9:20, 11:20, 13:20, 15:20) on weekdays only
+- UPDATED: Telegram Alert with CLEAR BUY/SELL (ticker names included)
+- REMOVED: Infinite loop (now runs once and exits - perfect for GitHub Actions)
+- Sector filter, DEBUG_MODE, Z-Score ±2.0 all intact
 """
 
 import pandas as pd
@@ -22,8 +19,6 @@ import io
 import requests
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import warnings
-import time
-import pytz
 warnings.filterwarnings('ignore')
 
 # ==================== IMPORT SECTOR MAP ====================
@@ -866,76 +861,7 @@ def main():
     print("    - pair_signals.zip")
     print("=" * 80)
 
-# ==================== NEW AUTO-SCHEDULER ====================
-def run_scheduled_scans():
-    """
-    Runs the main scan at fixed times: 9:20, 11:20, 13:20, 15:20 (IST)
-    Only on weekdays and when market is open.
-    """
-    IST = pytz.timezone('Asia/Kolkata')
-    scan_times = [(9, 20), (11, 20), (13, 20), (15, 20)]
-
-    while True:
-        now = datetime.now(IST)
-        weekday = now.weekday()  # Monday=0, Friday=4
-
-        # 1. If weekend, sleep until Monday 9:15
-        if weekday >= 5:  # Saturday or Sunday
-            days_until_monday = (7 - weekday) % 7
-            next_monday = (now + timedelta(days=days_until_monday)).replace(
-                hour=9, minute=15, second=0, microsecond=0)
-            sleep_secs = (next_monday - now).total_seconds()
-            print(f"📅 Weekend. Sleeping until {next_monday.strftime('%Y-%m-%d %H:%M')}")
-            time.sleep(sleep_secs)
-            continue
-
-        # 2. Market open window: 9:15 to 15:30
-        market_open = now.replace(hour=9, minute=15, second=0, microsecond=0)
-        market_close = now.replace(hour=15, minute=30, second=0, microsecond=0)
-
-        if now < market_open:
-            sleep_secs = (market_open - now).total_seconds()
-            print(f"⏳ Market not open yet. Sleeping until {market_open.strftime('%H:%M')}")
-            time.sleep(sleep_secs)
-            continue
-
-        if now > market_close:
-            tomorrow = (now + timedelta(days=1)).replace(hour=9, minute=15, second=0, microsecond=0)
-            sleep_secs = (tomorrow - now).total_seconds()
-            print(f"⏳ Market closed. Sleeping until {tomorrow.strftime('%Y-%m-%d %H:%M')}")
-            time.sleep(sleep_secs)
-            continue
-
-        # 3. Find the next scan time today
-        next_scan = None
-        for h, m in scan_times:
-            scan_time = now.replace(hour=h, minute=m, second=0, microsecond=0)
-            if scan_time > now:
-                next_scan = scan_time
-                break
-
-        if next_scan is None:
-            tomorrow = (now + timedelta(days=1)).replace(hour=9, minute=15, second=0, microsecond=0)
-            sleep_secs = (tomorrow - now).total_seconds()
-            print(f"⏳ All scans for today done. Sleeping until {tomorrow.strftime('%Y-%m-%d %H:%M')}")
-            time.sleep(sleep_secs)
-            continue
-
-        # 4. Sleep until next scan time
-        sleep_secs = (next_scan - now).total_seconds()
-        if sleep_secs > 0:
-            print(f"⏰ Next scan at {next_scan.strftime('%H:%M')} (in {sleep_secs/60:.1f} min)")
-            time.sleep(sleep_secs)
-
-        # 5. Run the main scan
-        print(f"\n🔍 Running scan at {datetime.now(IST).strftime('%Y-%m-%d %H:%M:%S')} IST")
-        main()   # <--- your existing main() function
-
-# ==================== ENTRY POINT ====================
+# ==================== ENTRY POINT (RUNS ONCE AND EXITS) ====================
 if __name__ == "__main__":
-    # This will run the auto-scheduler (9:20, 11:20, 13:20, 15:20)
-    run_scheduled_scans()
-    
-    # If you want to run a one-time manual scan instead, comment the line above
-    # and uncomment the line below:
-    # main()
+    main()
+    print("✅ GitHub Actions workflow finished successfully. Exiting now.")
