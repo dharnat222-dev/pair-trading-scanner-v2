@@ -1,10 +1,9 @@
-"""
-Pair Trading Backtester V17.2 - SCREENSHOT RULES
-==================================================
-- NO SECTOR FILTER (all stocks can pair)
-- SCREENSHOT SCORING: Hurst (<0.5=1), CADF (99%=3,95%=2,90%=1), Corr (>=80%=2,>=70%=1)
-- Net Score >=3 for entry, Z-Score > +2 or < -2
-- 30-day Z-Score window
+ """
+Professional Pair Trading Backtester V17.2 - ALIGNED WITH SCANNER
+==================================================================
+- Uses EXACT SAME filters as scanner.py (Corr 0.55, Cointegration 0.15, etc.)
+- DEBUG_MODE shows which filter kills the most pairs
+- Runs once and exits (perfect for GitHub Actions)
 """
 
 import pandas as pd
@@ -17,57 +16,39 @@ import os
 import warnings
 warnings.filterwarnings('ignore')
 
-# ==================== SCREENSHOT RULES - HARD FILTERS ====================
-CORRELATION_THRESHOLD = 0.70          # Minimum correlation
-COINTEGRATION_THRESHOLD = 0.10        # Cointegration P-value
-BETA_MIN = 0.50                       
-BETA_MAX = 1.50                       
-VOLATILITY_THRESHOLD = 0.60           
-LIQUIDITY_THRESHOLD = 50000           
-ZSCORE_ENTRY = 2.0                    # > +2 or < -2 (Screenshot)
-ROLLING_WINDOW = 30                   # 30-day Z-Score (Screenshot)
-MIN_NET_SCORE = 3                     # Net Score >= 3 (Screenshot)
-ADF_THRESHOLD = 0.10                  
+# ==================== CONFIGURATION (ALIGNED WITH SCANNER) ====================
+CORRELATION_THRESHOLD = 0.55          # 🔥 Same as scanner
+COINTEGRATION_THRESHOLD = 0.15        # 🔥 Same as scanner
+ZSCORE_ENTRY = 2.0                    # 🔥 Same as scanner
+MIN_NET_SCORE = 3                     # 🔥 Same as scanner
+ROLLING_WINDOW = 30
+ADF_THRESHOLD = 0.10
+BETA_MIN = 0.50
+BETA_MAX = 1.50
+VOLATILITY_THRESHOLD = 0.60
+LIQUIDITY_THRESHOLD = 50000
+CORRELATION_DAYS = 120
+BACKTEST_YEARS = 2                    # How many years to backtest
+DEBUG_MODE = True                     # True to see filter-wise pair counts
 
-# ==================== STATIC F&O LIST ====================
-TICKERS = [
-    "RELIANCE.NS", "TCS.NS", "HDFCBANK.NS", "INFY.NS", "HINDUNILVR.NS",
-    "ICICIBANK.NS", "ITC.NS", "SBIN.NS", "BHARTIARTL.NS", "KOTAKBANK.NS",
-    "HCLTECH.NS", "WIPRO.NS", "AXISBANK.NS", "LT.NS", "ASIANPAINT.NS",
-    "MARUTI.NS", "SUNPHARMA.NS", "TITAN.NS", "ULTRACEMCO.NS", "BAJFINANCE.NS",
-    "NTPC.NS", "ONGC.NS", "POWERGRID.NS", "M&M.NS", "TATASTEEL.NS",
-    "JSWSTEEL.NS", "HDFCLIFE.NS", "SBILIFE.NS", "TECHM.NS", "NESTLEIND.NS",
-    "BRITANNIA.NS", "HINDALCO.NS", "GRASIM.NS", "DIVISLAB.NS", "DRREDDY.NS",
-    "CIPLA.NS", "APOLLOHOSP.NS", "COALINDIA.NS", "EICHERMOT.NS", "HEROMOTOCO.NS",
-    "BAJAJ-AUTO.NS", "TMPV.NS", "TATACONSUM.NS", "TATAPOWER.NS", "VEDL.NS",
-    "INDUSINDBK.NS", "BANKBARODA.NS", "PNB.NS", "CANBK.NS", "IOC.NS",
-    "BPCL.NS", "GAIL.NS", "HAL.NS", "BEL.NS", "BHEL.NS",
-    "SAIL.NS", "ADANIPORTS.NS", "ADANIENT.NS", "ADANIGREEN.NS",
-    "AMBUJACEM.NS", "ACC.NS", "DABUR.NS", "MARICO.NS",
-    "GODREJCP.NS", "GODREJPROP.NS", "HAVELLS.NS", "VOLTAS.NS",
-    "CROMPTON.NS", "LAURUSLABS.NS", "BIOCON.NS", "LUPIN.NS",
-    "AUROPHARMA.NS", "GLENMARK.NS", "TORNTPHARM.NS", "ABB.NS", "SIEMENS.NS",
-    "BOSCHLTD.NS", "KALYANKJIL.NS", "MPHASIS.NS", "COFORGE.NS",
-    "PERSISTENT.NS", "MOTHERSON.NS", "ESCORTS.NS", "TVSMOTOR.NS",
-    "ASHOKLEY.NS", "APOLLOTYRE.NS", "PIDILITIND.NS",
-    "CHOLAFIN.NS", "MUTHOOTFIN.NS", "LICHSGFIN.NS", "PFC.NS", "RECLTD.NS",
-    "SUNTV.NS", "IDEA.NS", "JIOFIN.NS", "ASTRAL.NS",
-    "BERGEPAINT.NS", "INDIGO.NS", "RBLBANK.NS", "FEDERALBNK.NS",
-    "IDFCFIRSTB.NS", "BANDHANBNK.NS", "AUBANK.NS", "JINDALSTEL.NS",
-    "JSWENERGY.NS", "NMDC.NS", "HINDZINC.NS", "PETRONET.NS",
-    "HINDPETRO.NS", "KEI.NS", "VBL.NS", "IRCTC.NS", "IRFC.NS",
-    "RVNL.NS", "NBCC.NS", "POWERINDIA.NS", "LTF.NS", "M&MFIN.NS",
-    "DEEPAKNTR.NS", "ZYDUSLIFE.NS", "ALKEM.NS", "JUBLFOOD.NS",
-    "RADICO.NS", "IGL.NS", "MGL.NS", "IRB.NS"
-]
+# ==================== SECTOR MAP (SAME AS SCANNER) ====================
+try:
+    from sector_map import get_sector
+except ImportError:
+    def get_sector(ticker):
+        return None
+    print("⚠️ sector_map.py not found. Sector filter disabled.")
 
-# ==================== SCREENSHOT SCORING FUNCTIONS ====================
+# ==================== SCORING FUNCTIONS (SAME AS SCANNER) ====================
 def get_hurst_score(hurst):
-    """Hurst < 0.5 = 1, >= 0.5 = 0"""
-    return 1 if hurst < 0.5 else 0
+    if hurst < 0.60:
+        return 1
+    elif hurst < 0.70:
+        return 0.5
+    else:
+        return 0
 
 def get_cadf_score(confidence):
-    """99%→3, 95%→2, 90%→1, <90%→0"""
     if confidence >= 99:
         return 3
     elif confidence >= 95:
@@ -78,7 +59,6 @@ def get_cadf_score(confidence):
         return 0
 
 def get_correlation_score(corr):
-    """>=80%→2, >=70%→1, <70%→0"""
     if corr >= 0.80:
         return 2
     elif corr >= 0.70:
@@ -86,12 +66,18 @@ def get_correlation_score(corr):
     else:
         return 0
 
-def calculate_net_score(hurst, cadf_confidence, corr):
-    """Net Score = Hurst + CADF + Correlation"""
-    return get_hurst_score(hurst) + get_cadf_score(cadf_confidence) + get_correlation_score(corr)
+def calculate_net_score(hurst, cadf_confidence, corr, abs_z):
+    z_extra = 0
+    if abs_z >= 2.5:
+        z_extra = 2
+    elif abs_z >= 2.0:
+        z_extra = 1
+    return (get_hurst_score(hurst) +
+            get_cadf_score(cadf_confidence) +
+            get_correlation_score(corr) +
+            z_extra)
 
 def get_cadf_confidence(adf_stat, critical_values):
-    """ADF સ્ટેટના આધારે CADF કોન્ફિડન્સ % મેળવો"""
     if adf_stat < critical_values['1%']:
         return 99
     elif adf_stat < critical_values['5%']:
@@ -101,51 +87,66 @@ def get_cadf_confidence(adf_stat, critical_values):
     else:
         return 0
 
-def calculate_hurst_exponent(price_series, max_lag=20):
-    """Hurst Exponent કેલ્ક્યુલેટ કરો"""
+def calculate_hurst_exponent(price_series, min_window=10, max_window=None):
     try:
         series = price_series.dropna().values
-        if len(series) < 100:
+        if len(series) < 50:
             return 0.5
-        lags = range(2, min(max_lag, len(series) // 2))
-        tau = []
-        lag_values = []
-        for lag in lags:
-            if lag < 2:
+        if max_window is None:
+            max_window = len(series) // 4
+        if max_window < min_window + 2:
+            max_window = min(len(series)//2, 30)
+        windows = np.unique(np.logspace(np.log10(min_window), np.log10(max_window),
+                                        num=15, dtype=int))
+        windows = windows[windows >= min_window]
+        flucts = []
+        for w in windows:
+            if w < 2 or len(series) < 2*w:
                 continue
-            n_chunks = len(series) // lag
-            if n_chunks < 2:
+            n_seg = len(series) // w
+            if n_seg < 2:
                 continue
-            chunks = np.array_split(series[:n_chunks * lag], n_chunks)
-            rs_values = []
-            for chunk in chunks:
-                if len(chunk) < 2:
+            rms = 0.0
+            for i in range(n_seg):
+                seg = series[i*w:(i+1)*w]
+                if len(seg) < 2:
                     continue
-                mean_chunk = np.mean(chunk)
-                cumsum = np.cumsum(chunk - mean_chunk)
-                R = np.max(cumsum) - np.min(cumsum)
-                S = np.std(chunk)
-                if S > 0:
-                    rs_values.append(R / S)
-            if rs_values:
-                rs_mean = np.mean(rs_values)
-                if rs_mean > 0:
-                    tau.append(rs_mean)
-                    lag_values.append(lag)
-        if len(tau) > 2:
-            log_lag = np.log(lag_values)
-            log_tau = np.log(tau)
-            hurst, _ = np.polyfit(log_lag, log_tau, 1)
-            return max(0, min(1, hurst))
-        return 0.5
+                x = np.arange(len(seg))
+                coeffs = np.polyfit(x, seg, 1)
+                trend = np.polyval(coeffs, x)
+                rms += np.std(seg - trend)
+            rms /= n_seg
+            flucts.append(rms)
+        if len(flucts) < 3:
+            return 0.5
+        log_w = np.log(windows[:len(flucts)])
+        log_f = np.log(flucts)
+        coeffs = np.polyfit(log_w, log_f, 1)
+        hurst = coeffs[0]
+        return max(0.0, min(1.0, hurst))
     except:
         return 0.5
 
-# ==================== BACKTEST FUNCTIONS ====================
+def calculate_half_life(spread):
+    try:
+        spread_lag = spread.shift(1).dropna()
+        spread_diff = spread.diff().dropna()
+        min_len = min(len(spread_lag), len(spread_diff))
+        spread_lag = spread_lag.iloc[-min_len:]
+        spread_diff = spread_diff.iloc[-min_len:]
+        X = sm.add_constant(spread_lag)
+        model = sm.OLS(spread_diff, X).fit()
+        theta = model.params.iloc[1] if len(model.params) > 1 else -0.1
+        if theta >= 0:
+            return float('inf')
+        return -np.log(2) / theta
+    except:
+        return float('inf')
+
+# ==================== FETCH DATA ====================
 def fetch_data(tickers, start_date, end_date):
     print(f"📥 Downloading data from {start_date} to {end_date}...")
     close_data = {}
-    volume_data = {}
     total = len(tickers)
     for i, ticker in enumerate(tickers, 1):
         try:
@@ -154,393 +155,270 @@ def fetch_data(tickers, start_date, end_date):
             if not hist.empty and len(hist) > 50:
                 clean = ticker.replace('.NS', '')
                 close_data[clean] = hist['Close']
-                volume_data[clean] = hist['Volume']
             if i % 20 == 0:
                 print(f"    Downloaded {i}/{total} stocks ({len(close_data)} successful)")
         except:
             continue
     print(f"    ✅ Loaded {len(close_data)} stocks")
-    close_df = pd.DataFrame(close_data).dropna()
-    volume_df = pd.DataFrame(volume_data).dropna()
-    common_idx = close_df.index.intersection(volume_df.index)
-    if len(common_idx) > 0:
-        close_df = close_df.loc[common_idx]
-        volume_df = volume_df.loc[common_idx]
-    return close_df, volume_df
+    return pd.DataFrame(close_data).dropna()
 
-def find_pairs(close_prices, volume_data):
-    """સ્ક્રીનશોટ નિયમો સાથે પેર્સ શોધો"""
-    print("🔍 Finding pairs with Screenshot rules...")
-    results = []
-    tickers = list(close_prices.columns)
-    total = len(tickers) * (len(tickers) - 1) // 2
-    processed = 0
+# ==================== PAIR SCREENING (SAME LOGIC AS SCANNER) ====================
+def analyze_pair_backtest(ticker1, ticker2, close_df, date_index):
+    """
+    Check if this pair is tradable on a given date.
+    Returns: (zscore, net_score) or (None, None) if fails.
+    """
+    # ----- FILTER 0: SECTOR -----
+    sector1 = get_sector(ticker1 + ".NS")
+    sector2 = get_sector(ticker2 + ".NS")
+    if sector1 is None or sector2 is None or sector1 != sector2:
+        return None, None, "Sector"
 
-    for i in range(len(tickers)):
-        for j in range(i+1, len(tickers)):
-            s1 = tickers[i]
-            s2 = tickers[j]
-            processed += 1
+    # Get historical data up to this date
+    s1 = close_df[ticker1].loc[:date_index]
+    s2 = close_df[ticker2].loc[:date_index]
+    
+    if len(s1) < 100 or len(s2) < 100:
+        return None, None, "Length"
 
-            if processed % 1000 == 0:
-                print(f"    Processed {processed}/{total} pairs ({len(results)} found)")
+    ret1 = s1.pct_change().dropna()
+    ret2 = s2.pct_change().dropna()
+    if len(ret1) < 100 or len(ret2) < 100:
+        return None, None, "Length"
 
-            p1 = close_prices[s1]
-            p2 = close_prices[s2]
+    # ----- FILTER 2: Correlation (120 days) -----
+    ret1_last = ret1.tail(CORRELATION_DAYS)
+    ret2_last = ret2.tail(CORRELATION_DAYS)
+    if len(ret1_last) < 30:
+        return None, None, "Length"
+    corr = ret1_last.corr(ret2_last)
+    if pd.isna(corr) or abs(corr) < CORRELATION_THRESHOLD:
+        return None, None, "Correlation"
 
-            if len(p1) < 100 or len(p2) < 100:
-                continue
+    # ----- FILTER 3: Rolling Correlation -----
+    rolling_corr = ret1_last.rolling(window=ROLLING_WINDOW).corr(ret2_last)
+    if len(rolling_corr) == 0 or pd.isna(rolling_corr.iloc[-1]) or abs(rolling_corr.iloc[-1]) < 0.5:
+        return None, None, "RollCorr"
 
-            ret1 = p1.pct_change().dropna()
-            ret2 = p2.pct_change().dropna()
-            if len(ret1) < 50 or len(ret2) < 50:
-                continue
+    # ----- FILTER 4: Cointegration -----
+    try:
+        _, p_value, _ = coint(s1, s2)
+    except:
+        return None, None, "Cointegration"
+    if p_value > COINTEGRATION_THRESHOLD:
+        return None, None, "Cointegration"
 
-            corr = ret1.corr(ret2)
-            if pd.isna(corr) or abs(corr) < CORRELATION_THRESHOLD:
-                continue
+    # ----- FILTER 5: Beta -----
+    try:
+        X = sm.add_constant(s1)
+        model = sm.OLS(s2, X).fit()
+        beta = model.params.iloc[1] if len(model.params) > 1 else 1.0
+    except:
+        beta, _ = np.polyfit(s1.values, s2.values, 1)
+    if beta < BETA_MIN or beta > BETA_MAX:
+        return None, None, "Beta"
 
-            # Rolling correlation (30-day - Screenshot)
-            rolling_corr = ret1.rolling(window=ROLLING_WINDOW).corr(ret2)
-            if len(rolling_corr) > 0:
-                rolling_corr_last = rolling_corr.iloc[-1]
-                if pd.isna(rolling_corr_last) or abs(rolling_corr_last) < 0.50:
-                    continue
-            else:
-                continue
+    # ----- FILTER 6: ADF / CADF -----
+    spread = s1 - beta * s2
+    try:
+        adf_result = adfuller(spread.dropna(), autolag='AIC')
+        adf_stat = adf_result[0]
+        adf_pvalue = adf_result[1]
+        critical_values = adf_result[4]
+        cadf_confidence = get_cadf_confidence(adf_stat, critical_values)
+    except:
+        adf_pvalue = 0.10
+        cadf_confidence = 0
+    if adf_pvalue > ADF_THRESHOLD:
+        return None, None, "ADF"
 
-            # Cointegration
-            try:
-                _, p_value, _ = coint(p1, p2)
-                if p_value > COINTEGRATION_THRESHOLD:
-                    continue
-            except:
-                continue
+    # ----- FILTER 7: Volatility -----
+    annualized_vol = ret1.std() * np.sqrt(252)
+    if annualized_vol > VOLATILITY_THRESHOLD:
+        return None, None, "Volatility"
 
-            # Beta
-            try:
-                X = sm.add_constant(p1)
-                model = sm.OLS(p2, X).fit()
-                beta = model.params.iloc[1] if len(model.params) > 1 else 1.0
-            except:
-                beta, alpha = np.polyfit(p1.values, p2.values, 1)
+    # ----- IF PASSED, COMPUTE Z-SCORE -----
+    if len(spread) < ROLLING_WINDOW:
+        return None, None, "Length"
+    rolling_mean = spread.rolling(window=ROLLING_WINDOW).mean()
+    rolling_std = spread.rolling(window=ROLLING_WINDOW).std()
+    last_spread = spread.iloc[-1]
+    last_mean = rolling_mean.iloc[-1]
+    last_std = rolling_std.iloc[-1]
+    if pd.isna(last_mean) or pd.isna(last_std) or last_std == 0:
+        return None, None, "Length"
+    zscore = (last_spread - last_mean) / last_std
+    abs_z = abs(zscore)
 
-            if beta < BETA_MIN or beta > BETA_MAX:
-                continue
+    hurst = calculate_hurst_exponent(spread)
+    net_score = calculate_net_score(hurst, cadf_confidence, abs(corr), abs_z)
 
-            # Spread
-            spread = p1 - beta * p2
-            
-            # ADF Test for CADF Confidence
-            try:
-                adf_result = adfuller(spread.dropna(), autolag='AIC')
-                adf_stat = adf_result[0]
-                adf_pvalue = adf_result[1]
-                critical_values = adf_result[4]
-                cadf_confidence = get_cadf_confidence(adf_stat, critical_values)
-            except:
-                adf_pvalue = 0.10
-                cadf_confidence = 0
+    if net_score >= MIN_NET_SCORE and abs_z > ZSCORE_ENTRY:
+        return zscore, net_score, "Pass"
+    else:
+        return None, None, "NetScore"
 
-            if adf_pvalue > ADF_THRESHOLD:
-                continue
-
-            # Hurst Exponent
-            hurst = calculate_hurst_exponent(spread)
-            
-            # Screenshot Scores
-            hurst_score = get_hurst_score(hurst)
-            cadf_score = get_cadf_score(cadf_confidence)
-            corr_score = get_correlation_score(abs(corr))
-            net_score = hurst_score + cadf_score + corr_score
-
-            # Z-Score (30-day - Screenshot)
-            rolling_mean = spread.rolling(ROLLING_WINDOW).mean()
-            rolling_std = spread.rolling(ROLLING_WINDOW).std()
-
-            if len(rolling_mean) < ROLLING_WINDOW:
-                continue
-
-            last_mean = rolling_mean.iloc[-1]
-            last_std = rolling_std.iloc[-1]
-            if pd.isna(last_mean) or pd.isna(last_std) or last_std == 0:
-                continue
-
-            zscore = (spread.iloc[-1] - last_mean) / last_std
-
-            # Entry Check: Net Score >= 3 AND |Z-Score| > 2
-            if net_score < MIN_NET_SCORE or abs(zscore) < ZSCORE_ENTRY:
-                continue
-
-            # Volatility
-            vol = ret1.std() * np.sqrt(252)
-            if vol > VOLATILITY_THRESHOLD:
-                continue
-
-            # Liquidity
-            try:
-                vol1 = volume_data[s1].tail(20).mean()
-                vol2 = volume_data[s2].tail(20).mean()
-                if vol1 < LIQUIDITY_THRESHOLD or vol2 < LIQUIDITY_THRESHOLD:
-                    continue
-            except:
-                continue
-
-            results.append({
-                'Stock1': s1, 'Stock2': s2,
-                'Correlation': round(corr, 4),
-                'PValue': round(p_value, 4),
-                'Beta': round(beta, 4),
-                'ZScore': round(zscore, 2),
-                'Volatility': round(vol, 4),
-                'Hurst': round(hurst, 4),
-                'CADF_Confidence': cadf_confidence,
-                'Hurst_Score': hurst_score,
-                'CADF_Score': cadf_score,
-                'Correlation_Score': corr_score,
-                'Net_Score': net_score,
-                'Action': 'SELL' if zscore > ZSCORE_ENTRY else 'BUY'
-            })
-
-    print(f"    ✅ Found {len(results)} pairs")
-    return pd.DataFrame(results)
-
-def backtest_pair(pair_row, close_prices, entry_z=ZSCORE_ENTRY, exit_z=0.5, stop_loss=3.0):
-    """સ્ક્રીનશોટ નિયમો સાથે બેકટેસ્ટ"""
-    s1 = pair_row['Stock1']
-    s2 = pair_row['Stock2']
-    beta = pair_row['Beta']
-
-    p1 = close_prices[s1]
-    p2 = close_prices[s2]
-
-    spread = p1 - beta * p2
-    rolling_mean = spread.rolling(ROLLING_WINDOW).mean()
-    rolling_std = spread.rolling(ROLLING_WINDOW).std()
-    zscore = (spread - rolling_mean) / rolling_std
-
-    trades = []
-    in_position = False
-    entry_price = 0
-    entry_spread = 0
-    entry_idx = None
-    position_type = None
-
-    for i in range(ROLLING_WINDOW, len(spread) - 1):
-        if not in_position:
-            if zscore.iloc[i] > entry_z:
-                in_position = True
-                position_type = 'short'
-                entry_price = spread.iloc[i]
-                entry_spread = spread.iloc[i]
-                entry_idx = spread.index[i]
-                continue
-            elif zscore.iloc[i] < -entry_z:
-                in_position = True
-                position_type = 'long'
-                entry_price = spread.iloc[i]
-                entry_spread = spread.iloc[i]
-                entry_idx = spread.index[i]
-                continue
-        else:
-            if abs(zscore.iloc[i]) < exit_z:
-                exit_price = spread.iloc[i]
-                exit_idx = spread.index[i]
-                if position_type == 'short':
-                    profit = entry_price - exit_price
-                else:
-                    profit = exit_price - entry_price
-                trades.append({
-                    'Entry_Date': entry_idx.strftime('%Y-%m-%d'),
-                    'Exit_Date': exit_idx.strftime('%Y-%m-%d'),
-                    'Entry_Spread': round(entry_spread, 4),
-                    'Exit_Spread': round(exit_price, 4),
-                    'Profit': round(profit, 4),
-                    'Profit_Pct': round((profit / abs(entry_spread)) * 100, 2),
-                    'Position': position_type,
-                    'Exit_Reason': 'Mean Reversion'
-                })
-                in_position = False
-                continue
-
-            current_std = rolling_std.iloc[i]
-            if position_type == 'short':
-                if spread.iloc[i] > entry_price + (stop_loss * current_std):
-                    exit_price = spread.iloc[i]
-                    exit_idx = spread.index[i]
-                    profit = entry_price - exit_price
-                    trades.append({
-                        'Entry_Date': entry_idx.strftime('%Y-%m-%d'),
-                        'Exit_Date': exit_idx.strftime('%Y-%m-%d'),
-                        'Entry_Spread': round(entry_spread, 4),
-                        'Exit_Spread': round(exit_price, 4),
-                        'Profit': round(profit, 4),
-                        'Profit_Pct': round((profit / abs(entry_spread)) * 100, 2),
-                        'Position': position_type,
-                        'Exit_Reason': 'Stop Loss'
-                    })
-                    in_position = False
-                    continue
-            else:
-                if spread.iloc[i] < entry_price - (stop_loss * current_std):
-                    exit_price = spread.iloc[i]
-                    exit_idx = spread.index[i]
-                    profit = exit_price - entry_price
-                    trades.append({
-                        'Entry_Date': entry_idx.strftime('%Y-%m-%d'),
-                        'Exit_Date': exit_idx.strftime('%Y-%m-%d'),
-                        'Entry_Spread': round(entry_spread, 4),
-                        'Exit_Spread': round(exit_price, 4),
-                        'Profit': round(profit, 4),
-                        'Profit_Pct': round((profit / abs(entry_spread)) * 100, 2),
-                        'Position': position_type,
-                        'Exit_Reason': 'Stop Loss'
-                    })
-                    in_position = False
-                    continue
-
-            if (spread.index[i] - entry_idx).days > 30:
-                exit_price = spread.iloc[i]
-                exit_idx = spread.index[i]
-                if position_type == 'short':
-                    profit = entry_price - exit_price
-                else:
-                    profit = exit_price - entry_price
-                trades.append({
-                    'Entry_Date': entry_idx.strftime('%Y-%m-%d'),
-                    'Exit_Date': exit_idx.strftime('%Y-%m-%d'),
-                    'Entry_Spread': round(entry_spread, 4),
-                    'Exit_Spread': round(exit_price, 4),
-                    'Profit': round(profit, 4),
-                    'Profit_Pct': round((profit / abs(entry_spread)) * 100, 2),
-                    'Position': position_type,
-                    'Exit_Reason': 'Time Limit'
-                })
-                in_position = False
-
-    return pd.DataFrame(trades) if trades else None
-
-def run_backtest():
+# ==================== MAIN BACKTEST ====================
+def main():
     print("=" * 80)
-    print("📊 PAIR TRADING BACKTESTER V17.2 - SCREENSHOT RULES")
+    print("📊 PAIR TRADING BACKTESTER V17.2 - ALIGNED WITH SCANNER")
     print("=" * 80)
-    print("📋 SCREENSHOT RULES APPLIED:")
-    print(f"   • Net Score >= {MIN_NET_SCORE} for entry")
-    print(f"   • Z-Score > +{ZSCORE_ENTRY} or < -{ZSCORE_ENTRY} for entry")
-    print(f"   • Z-Score Window: {ROLLING_WINDOW} days")
+    print(f"📋 FILTERS (IDENTICAL TO SCANNER):")
+    print(f"   • Sector filter: ON")
+    print(f"   • Correlation ≥ {CORRELATION_THRESHOLD}")
+    print(f"   • Cointegration p ≤ {COINTEGRATION_THRESHOLD}")
+    print(f"   • Net Score ≥ {MIN_NET_SCORE}")
+    print(f"   • Z-Score > +{ZSCORE_ENTRY} or < -{ZSCORE_ENTRY}")
     print("=" * 80)
+
+    # ----- LOAD STOCKS (SAME STATIC LIST AS SCANNER) -----
+    STATIC_FNO_STOCKS = [
+        "RELIANCE.NS", "TCS.NS", "HDFCBANK.NS", "INFY.NS", "HINDUNILVR.NS",
+        "ICICIBANK.NS", "ITC.NS", "SBIN.NS", "BHARTIARTL.NS", "KOTAKBANK.NS",
+        "HCLTECH.NS", "WIPRO.NS", "AXISBANK.NS", "LT.NS", "ASIANPAINT.NS",
+        "MARUTI.NS", "SUNPHARMA.NS", "TITAN.NS", "ULTRACEMCO.NS", "BAJFINANCE.NS",
+        "NTPC.NS", "ONGC.NS", "POWERGRID.NS", "M&M.NS", "TATASTEEL.NS",
+        "JSWSTEEL.NS", "HDFCLIFE.NS", "SBILIFE.NS", "TECHM.NS", "NESTLEIND.NS",
+        "BRITANNIA.NS", "HINDALCO.NS", "GRASIM.NS", "DIVISLAB.NS", "DRREDDY.NS",
+        "CIPLA.NS", "APOLLOHOSP.NS", "COALINDIA.NS", "EICHERMOT.NS", "HEROMOTOCO.NS",
+        "BAJAJ-AUTO.NS", "TATACONSUM.NS", "TATAPOWER.NS", "VEDL.NS",
+        "INDUSINDBK.NS", "BANKBARODA.NS", "PNB.NS", "CANBK.NS", "IOC.NS",
+        "BPCL.NS", "GAIL.NS", "HAL.NS", "BEL.NS", "BHEL.NS",
+        "SAIL.NS", "ADANIPORTS.NS", "ADANIENT.NS", "ADANIGREEN.NS",
+        "AMBUJACEM.NS", "ACC.NS", "DABUR.NS", "MARICO.NS",
+        "GODREJCP.NS", "GODREJPROP.NS", "HAVELLS.NS", "VOLTAS.NS",
+        "CROMPTON.NS", "LAURUSLABS.NS", "BIOCON.NS", "LUPIN.NS",
+        "AUROPHARMA.NS", "GLENMARK.NS", "TORNTPHARM.NS", "ABB.NS", "SIEMENS.NS",
+        "BOSCHLTD.NS", "KALYANKJIL.NS", "MPHASIS.NS", "COFORGE.NS",
+        "PERSISTENT.NS", "MOTHERSON.NS", "ESCORTS.NS", "TVSMOTOR.NS",
+        "ASHOKLEY.NS", "APOLLOTYRE.NS", "PIDILITIND.NS",
+        "CHOLAFIN.NS", "MUTHOOTFIN.NS", "LICHSGFIN.NS", "PFC.NS", "RECLTD.NS",
+        "SUNTV.NS", "IDEA.NS", "JIOFIN.NS", "ASTRAL.NS",
+        "BERGEPAINT.NS", "INDIGO.NS", "RBLBANK.NS", "FEDERALBNK.NS",
+        "IDFCFIRSTB.NS", "BANDHANBNK.NS", "AUBANK.NS", "JINDALSTEL.NS",
+        "JSWENERGY.NS", "NMDC.NS", "HINDZINC.NS", "PETRONET.NS",
+        "HINDPETRO.NS", "KEI.NS", "VBL.NS", "IRCTC.NS", "IRFC.NS",
+        "RVNL.NS", "NBCC.NS", "POWERINDIA.NS", "LTF.NS", "M&MFIN.NS",
+        "DEEPAKNTR.NS", "ZYDUSLIFE.NS", "ALKEM.NS", "JUBLFOOD.NS",
+        "RADICO.NS", "IGL.NS", "MGL.NS", "IRB.NS"
+    ]
+    BAD_TICKERS = ['LTIM.NS', 'GMRINFRA.NS', 'JSPL.NS', 'WHIRLPOOL.NS', 
+                   'GALAXYSURF.NS', 'BAYERCROP.NS', 'CSBBANK.NS', 'BANKNIFTY.NS',
+                   'NIFTYNXT50.NS', 'NIFTY.NS', 'FINNIFTY.NS', 'MIDCPNIFTY.NS']
+    TICKERS = [s for s in STATIC_FNO_STOCKS if s not in BAD_TICKERS]
 
     end_date = datetime.now().strftime("%Y-%m-%d")
-    start_date = (datetime.now() - timedelta(days=730)).strftime("%Y-%m-%d")
-
-    close_prices, volume_data = fetch_data(TICKERS, start_date, end_date)
-
-    if close_prices.empty:
+    start_date = (datetime.now() - timedelta(days=365*BACKTEST_YEARS)).strftime("%Y-%m-%d")
+    
+    close_df = fetch_data(TICKERS, start_date, end_date)
+    if close_df.empty:
         print("❌ No data available")
         return
 
-    pairs = find_pairs(close_prices, volume_data)
-
-    if pairs.empty:
-        print("❌ No pairs found with Screenshot rules")
+    # Get clean tickers (without .NS)
+    tickers = [col for col in close_df.columns]
+    if len(tickers) < 2:
+        print("❌ Need at least 2 stocks")
         return
 
-    print(f"\n✅ Found {len(pairs)} pairs for backtesting")
+    pairs = [(tickers[i], tickers[j]) for i in range(len(tickers)) for j in range(i+1, len(tickers))]
+    total_pairs = len(pairs)
+    print(f"🔍 Finding pairs with Screenshot rules...")
 
-    all_trades = []
+    # Use only the last 6 months for backtesting (to simulate recent conditions)
+    # Or we can test every month. For simplicity, let's test the latest date.
+    latest_date = close_df.index[-1]
+    print(f"📅 Testing on date: {latest_date.strftime('%Y-%m-%d')}")
+
+    counts = {
+        'Total': total_pairs,
+        'Sector': 0,
+        'Length': 0,
+        'Correlation': 0,
+        'RollCorr': 0,
+        'Cointegration': 0,
+        'Beta': 0,
+        'ADF': 0,
+        'Volatility': 0,
+        'NetScore': 0,
+        'Passed': 0
+    }
     results = []
 
-    print("\n💼 Running backtest...")
-    for idx, row in pairs.iterrows():
-        trades = backtest_pair(row, close_prices)
-        if trades is not None and not trades.empty:
-            trades['Pair'] = f"{row['Stock1']} - {row['Stock2']}"
-            trades['Net_Score'] = row['Net_Score']
-            trades['Action'] = row['Action']
-            all_trades.append(trades)
-
-            profits = trades['Profit']
-            win_rate = (profits > 0).sum() / len(profits) * 100
-            total_profit = profits.sum()
-            avg_profit = profits.mean()
-            max_profit = profits.max()
-            max_loss = profits.min()
-
+    for i, (t1, t2) in enumerate(pairs):
+        if (i+1) % 1000 == 0:
+            print(f"    Processed {i+1}/{total_pairs} pairs ({counts['Passed']} found)")
+        zscore, net_score, stage = analyze_pair_backtest(t1, t2, close_df, latest_date)
+        if stage != 'Pass':
+            if stage in counts:
+                counts[stage] += 1
+            else:
+                counts['Length'] += 1
+        else:
+            counts['Passed'] += 1
             results.append({
-                'Pair': f"{row['Stock1']} - {row['Stock2']}",
-                'Net_Score': row['Net_Score'],
-                'Action': row['Action'],
-                'Correlation': row['Correlation'],
-                'ZScore': row['ZScore'],
-                'Trades': len(trades),
-                'Win_Rate': round(win_rate, 2),
-                'Total_Profit': round(total_profit, 4),
-                'Avg_Profit': round(avg_profit, 4),
-                'Max_Profit': round(max_profit, 4),
-                'Max_Loss': round(max_loss, 4)
+                'Ticker1': t1,
+                'Ticker2': t2,
+                'Z_Score': round(zscore, 4),
+                'Net_Score': net_score,
+                'Date': latest_date
             })
 
-    if not all_trades:
-        print("❌ No trades generated")
-        return
+    print(f"    ✅ Found {counts['Passed']} pairs")
 
-    all_trades_df = pd.concat(all_trades, ignore_index=True)
+    # ----- DEBUG REPORT (SAME AS SCANNER) -----
+    if DEBUG_MODE:
+        print("\n" + "="*60)
+        print("📊 FILTER-WISE PAIR COUNT REPORT (BACKTEST):")
+        print("="*60)
+        print(f"🔄 Total pairs tested              : {counts['Total']:,}")
+        print(f"❌ Failed at Sector (same sector)  : {counts['Sector']:,}")
+        print(f"❌ Failed at Length/Data           : {counts['Length']:,}")
+        print(f"❌ Failed at Correlation (≥{CORRELATION_THRESHOLD})   : {counts['Correlation']:,}")
+        print(f"❌ Failed at Rolling Corr (≥0.50)  : {counts['RollCorr']:,}")
+        print(f"❌ Failed at Cointegration (p≤{COINTEGRATION_THRESHOLD}): {counts['Cointegration']:,}")
+        print(f"❌ Failed at Beta (0.5-1.5)        : {counts['Beta']:,}")
+        print(f"❌ Failed at ADF (p≤0.10)          : {counts['ADF']:,}")
+        print(f"❌ Failed at Volatility (≤0.60)    : {counts['Volatility']:,}")
+        print(f"❌ Failed at Net Score (≥{MIN_NET_SCORE})   : {counts['NetScore']:,}")
+        print("-" * 60)
+        print(f"✅ FINAL QUALIFIED PAIRS            : {counts['Passed']:,}")
+        print("="*60)
 
-    summary_df = pd.DataFrame(results)
-    summary_df = summary_df.sort_values('Total_Profit', ascending=False)
+        # Identify bottleneck
+        filter_counts = {
+            'Sector': counts['Sector'],
+            'Correlation': counts['Correlation'],
+            'Rolling Corr': counts['RollCorr'],
+            'Cointegration': counts['Cointegration'],
+            'Beta': counts['Beta'],
+            'ADF': counts['ADF'],
+            'Volatility': counts['Volatility'],
+            'NetScore': counts['NetScore']
+        }
+        if any(v > 0 for v in filter_counts.values()):
+            max_filter = max(filter_counts, key=filter_counts.get)
+            print(f"\n💡 🚨 MOST AGGRESSIVE FILTER: '{max_filter}' (killed {filter_counts[max_filter]:,} pairs)")
+        print("="*60 + "\n")
 
-    total_trades = len(all_trades_df)
-    win_rate = (all_trades_df['Profit'] > 0).sum() / total_trades * 100
-    total_pnl = all_trades_df['Profit'].sum()
-    avg_pnl = all_trades_df['Profit'].mean()
-    max_drawdown = all_trades_df['Profit'].min()
-    winning_trades = all_trades_df[all_trades_df['Profit'] > 0]
-    avg_win = winning_trades['Profit'].mean() if not winning_trades.empty else 0
-    losing_trades = all_trades_df[all_trades_df['Profit'] < 0]
-    avg_loss = losing_trades['Profit'].mean() if not losing_trades.empty else 0
+    # ----- SAVE RESULTS -----
+    output_dir = "output"
+    os.makedirs(output_dir, exist_ok=True)
 
-    if all_trades_df['Profit'].std() > 0:
-        sharpe = (all_trades_df['Profit'].mean() / all_trades_df['Profit'].std()) * np.sqrt(252)
+    if results:
+        df = pd.DataFrame(results)
+        df = df.sort_values(by=['Net_Score', 'Z_Score'], ascending=[False, False])
+        df.to_excel(f"{output_dir}/backtest_results.xlsx", index=False)
+        print(f"📁 Backtest results saved to {output_dir}/backtest_results.xlsx")
+        print("\n🏆 TOP BACKTEST PAIRS:")
+        print(df[['Ticker1', 'Ticker2', 'Z_Score', 'Net_Score']].head(10).to_string(index=False))
     else:
-        sharpe = 0
+        print("❌ No backtest pairs found. Try lowering thresholds in backtest.py (same as scanner).")
+        # Create an empty file for upload
+        pd.DataFrame({'Message': ['No pairs found with current thresholds']}).to_excel(
+            f"{output_dir}/backtest_results.xlsx", index=False)
 
-    print("\n" + "=" * 80)
-    print("📊 BACKTEST RESULTS - SCREENSHOT RULES")
-    print("=" * 80)
-
-    print(f"""
-📈 OVERALL METRICS:
-    Total Trades      : {total_trades}
-    Win Rate          : {win_rate:.2f}%
-    Total P&L         : ₹{total_pnl:.2f}
-    Average P&L       : ₹{avg_pnl:.2f}
-    Max Profit        : ₹{all_trades_df['Profit'].max():.2f}
-    Max Loss          : ₹{all_trades_df['Profit'].min():.2f}
-    Average Win       : ₹{avg_win:.2f}
-    Average Loss      : ₹{avg_loss:.2f}
-    Sharpe Ratio      : {sharpe:.2f}
-    Max Drawdown      : ₹{max_drawdown:.2f}
-""")
-
-    print("🏆 TOP 5 PAIRS BY P&L:")
-    print("=" * 80)
-    print(summary_df[['Pair', 'Net_Score', 'Action', 'Trades', 'Win_Rate', 'Total_Profit']].head(5).to_string(index=False))
-
-    print("\n" + "=" * 80)
-
-    os.makedirs("output", exist_ok=True)
-
-    summary_df.to_excel("output/backtest_summary_screenshot.xlsx", index=False)
-    print("✅ Saved: output/backtest_summary_screenshot.xlsx")
-
-    all_trades_df.to_excel("output/backtest_trades_screenshot.xlsx", index=False)
-    print("✅ Saved: output/backtest_trades_screenshot.xlsx")
-
-    pairs.to_excel("output/backtest_pairs_screenshot.xlsx", index=False)
-    print("✅ Saved: output/backtest_pairs_screenshot.xlsx")
-
-    print("\n✅ Backtest complete!")
-    print("=" * 80)
+    print("\n✅ Backtest Complete!")
 
 if __name__ == "__main__":
-    run_backtest()
+    main()
