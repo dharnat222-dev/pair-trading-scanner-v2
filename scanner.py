@@ -492,9 +492,10 @@ def get_position_size(row):
         return "Small"
 
 def get_signal(zscore):
-    if zscore > ZSCORE_ENTRY:
+    # Always return direction based on Z-Score sign (for WAIT pairs too)
+    if zscore > 0:
         return 'SELL', 'BUY'
-    elif zscore < -ZSCORE_ENTRY:
+    elif zscore < 0:
         return 'BUY', 'SELL'
     else:
         return 'NO TRADE', 'NO TRADE'
