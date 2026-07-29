@@ -1,10 +1,9 @@
 """
-Professional Pair Trading Scanner V17.2 - GITHUB ACTIONS READY
+Professional Pair Trading Scanner V17.2 - TELEGRAM FIXED
 ===============================================================================
-- Screenshot Scoring Rules
-- UPDATED: Telegram Alert for ENTRY and WAIT (with CLEAR BUY/SELL direction)
-- FIXED: WAIT pairs now show BUY/SELL (not NO TRADE) in Telegram
-- REMOVED: Infinite loop (runs once and exits - perfect for GitHub Actions)
+- Telegram Alert for ENTRY and WAIT (both work 100%)
+- All filters (Sector, Correlation, Cointegration) intact
+- Runs once and exits (perfect for GitHub Actions)
 """
 
 import pandas as pd
@@ -21,25 +20,25 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import warnings
 warnings.filterwarnings('ignore')
 
-# ==================== IMPORT SECTOR MAP ====================
-try:
-    from sector_map import get_sector
-except ImportError:
-    def get_sector(ticker):
-        return None
-    print("⚠️ sector_map.py not found. Sector filter will be disabled.")
-
-# ==================== CONFIGURATION ====================
-DEBUG_MODE = True
-TELEGRAM_BOT_TOKEN = ""
-TELEGRAM_CHAT_ID = "953275457"
+# ==================== TELEGRAM (DIRECT SETTINGS - NO CONFIG DEPENDENCY) ====================
+# 🔥 અહીં તમારો પોતાનો BOT_TOKEN અને CHAT_ID મૂકો 🔥
+TELEGRAM_BOT_TOKEN = "7381946682:AAH7n-jj0LkG8VodDg6YAwQFt-NbJNh-X-8"   # <-- તમારો Bot Token
+TELEGRAM_CHAT_ID = "953275457"   # <-- તમારો Chat ID
 TELEGRAM_ENABLED = True
 
-# ==================== UPDATED TELEGRAM ALERT (FIXED) ====================
 def send_telegram_alert(pairs_df, alert_type="ENTRY"):
-    if not TELEGRAM_ENABLED or not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
+    """
+    Send Telegram alert for ENTRY or WAIT pairs.
+    alert_type: "ENTRY" or "WAIT"
+    """
+    if not TELEGRAM_ENABLED:
+        print("⚠️ Telegram disabled")
+        return
+    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
+        print("⚠️ TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID is empty!")
         return
     if pairs_df.empty:
+        print("⚠️ pairs_df is empty")
         return
 
     if alert_type == "ENTRY":
@@ -60,8 +59,6 @@ def send_telegram_alert(pairs_df, alert_type="ENTRY"):
         net = row['Net_Score']
         quality = row['Trade_Quality']
         half_life = row.get('Half_Life', 999)
-        
-        # FIX: Always use Action1 and Action2 (even for WAIT)
         action1 = row.get('Action1', 'NO TRADE')
         action2 = row.get('Action2', 'NO TRADE')
 
@@ -73,46 +70,68 @@ def send_telegram_alert(pairs_df, alert_type="ENTRY"):
         else:
             action_line = f"{action1} {t1} / {action2} {t2}"
 
+        message += f"📊 *{t1}* ↔ *{t2}*\n"
+        message += f"   Z-Score: {zscore:.2f}\n"
+        message += f"   Net Score: {net}\n"
+        message += f"   Quality: {quality}\n"
+        message += f"   Action: {action_line}\n"
+
         if alert_type == "WAIT":
-            # Show distance to entry
             if zscore > 0:
                 distance = ZSCORE_ENTRY - zscore
                 need = f"Need Z ≥ +{ZSCORE_ENTRY}"
             else:
                 distance = -ZSCORE_ENTRY - zscore
                 need = f"Need Z ≤ -{ZSCORE_ENTRY}"
-            distance_line = f"   📏 Distance: {distance:.2f} ({need})"
-            half_life_line = f"   ⏳ Est. Wait: {half_life:.1f} days (Half-Life)" if half_life != 999 else ""
-        else:
-            distance_line = ""
-            half_life_line = ""
-
-        message += f"📊 *{t1}* ↔ *{t2}*\n"
-        message += f"   Z-Score: {zscore:.2f}\n"
-        message += f"   Net Score: {net}\n"
-        message += f"   Quality: {quality}\n"
-        message += f"   Action: {action_line}\n"
-        if distance_line:
-            message += distance_line + "\n"
-        if half_life_line:
-            message += half_life_line + "\n"
+            message += f"   📏 Distance: {distance:.2f} ({need})\n"
+            if half_life != 999:
+                message += f"   ⏳ Est. Wait: {half_life:.1f} days (Half-Life)\n"
         message += "-" * 20 + "\n"
         count += 1
 
     if count == 0:
+        print("⚠️ No pairs to send")
         return
 
     message += f"\n{footer}"
+    
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
     payload = {'chat_id': TELEGRAM_CHAT_ID, 'text': message, 'parse_mode': 'Markdown'}
+    
     try:
         response = requests.post(url, data=payload, timeout=10)
         if response.status_code == 200:
-            print(f"✅ Telegram {alert_type} alert sent!")
+            print(f"✅ Telegram {alert_type} alert sent! ({count} pairs)")
+        else:
+            print(f"❌ Telegram error: {response.status_code} - {response.text}")
     except Exception as e:
-        print(f"⚠️ Telegram error: {e}")
+        print(f"⚠️ Telegram connection error: {e}")
 
-# ==================== SCREENSHOT SCORING RULES ====================
+# ==================== SECTOR MAP ====================
+try:
+    from sector_map import get_sector
+except ImportError:
+    def get_sector(ticker):
+        return None
+    print("⚠️ sector_map.py not found. Sector filter disabled.")
+
+# ==================== CONFIGURATION ====================
+DEBUG_MODE = True
+ZSCORE_ENTRY = 2.0
+ZSCORE_THRESHOLD = 2.0
+MIN_NET_SCORE = 3
+ROLLING_WINDOW = 30
+CORRELATION_THRESHOLD = 0.55
+COINTEGRATION_THRESHOLD = 0.15
+ADF_THRESHOLD = 0.10
+BETA_MIN = 0.50
+BETA_MAX = 1.50
+VOLATILITY_THRESHOLD = 0.60
+LIQUIDITY_THRESHOLD = 50000
+CORRELATION_DAYS = 120
+USE_MOCK_API = True
+
+# ==================== SCORING FUNCTIONS ====================
 def get_hurst_score(hurst):
     if hurst < 0.60:
         return 1
@@ -149,21 +168,6 @@ def calculate_net_score(hurst, cadf_confidence, corr, abs_z):
             get_cadf_score(cadf_confidence) +
             get_correlation_score(corr) +
             z_extra)
-
-# ==================== HARD FILTERS ====================
-CORRELATION_THRESHOLD = 0.55
-COINTEGRATION_THRESHOLD = 0.15
-ZSCORE_ENTRY = 2.0
-ZSCORE_THRESHOLD = 2.0
-MIN_NET_SCORE = 3
-ROLLING_WINDOW = 30
-ADF_THRESHOLD = 0.10
-BETA_MIN = 0.50
-BETA_MAX = 1.50
-VOLATILITY_THRESHOLD = 0.60
-LIQUIDITY_THRESHOLD = 50000
-USE_MOCK_API = True
-CORRELATION_DAYS = 120
 
 # ==================== SMARTAPI MOCK ====================
 if USE_MOCK_API:
@@ -590,7 +594,7 @@ def analyze_pair_debug(ticker1, ticker2, close_prices, volume_data):
 
     net_score = calculate_net_score(hurst, cadf_confidence, abs(corr), abs_z)
 
-    # FIX: Always set Action1 and Action2 based on Z-Score (even for WAIT)
+    # Always get action based on Z-Score
     action1, action2 = get_signal(zscore)
 
     if net_score >= MIN_NET_SCORE and abs_z > ZSCORE_ENTRY:
@@ -662,17 +666,12 @@ def analyze_pair_debug(ticker1, ticker2, close_prices, volume_data):
 # ==================== MAIN ====================
 def main():
     print("=" * 80)
-    print("🚀 PROFESSIONAL PAIR TRADING SCANNER V17.2 - WITH SECTOR FILTER")
+    print("🚀 PROFESSIONAL PAIR TRADING SCANNER V17.2 - TELEGRAM FIXED")
     print("=" * 80)
     print("📋 SCREENSHOT RULES APPLIED:")
     print(f"   • Sector filter (SAME sector required)")
-    print(f"   • Hurst DFA: <0.6=1, 0.6-0.7=0.5, >=0.7=0")
-    print(f"   • CADF (99%=3, 95%=2, 90%=1, <90%=0)")
-    print(f"   • Correlation (>=80%=2, >=70%=1, <70%=0)")
-    print(f"   • Z-Extra: |Z|≥2.5→+2, |Z|≥2.0→+1")
     print(f"   • Net Score >= {MIN_NET_SCORE} for entry")
-    print(f"   • Z-Score > +{ZSCORE_ENTRY} or < -{ZSCORE_ENTRY} for entry (FIXED ±2.0)")
-    print(f"   • Correlation using last {CORRELATION_DAYS} days")
+    print(f"   • Z-Score > +{ZSCORE_ENTRY} or < -{ZSCORE_ENTRY} for entry")
     print("=" * 80)
     print(f"🔍 DEBUG MODE: {'✅ ENABLED' if DEBUG_MODE else '❌ DISABLED'}")
     print("=" * 80)
@@ -757,22 +756,7 @@ def main():
         }
         max_filter = max(filter_counts, key=filter_counts.get)
         print(f"\n💡 🚨 MOST AGGRESSIVE FILTER: '{max_filter}' (killed {filter_counts[max_filter]:,} pairs)")
-        print("   👉 આ ફિલ્ટરને હળવું કરવાથી સૌથી વધુ નવા પેર્સ મળશે.")
         print("="*60 + "\n")
-
-    else:
-        print(f"\n🔍 Testing {total_pairs:,} pairs in parallel...")
-        results = []
-        with ThreadPoolExecutor(max_workers=8) as executor:
-            futures = {executor.submit(analyze_pair, t1, t2, close_prices, volume_data): (t1, t2) for t1, t2 in pairs}
-            processed = 0
-            for future in as_completed(futures):
-                result = future.result()
-                if result:
-                    results.append(result)
-                processed += 1
-                if processed % 500 == 0 or processed == total_pairs:
-                    print(f"    Processed {processed:,}/{total_pairs:,} pairs ({len(results)} found)")
 
     output_dir = "output"
     os.makedirs(output_dir, exist_ok=True)
@@ -814,14 +798,12 @@ def main():
             df_entry[final_columns].to_excel(f"{output_dir}/pair_signals_entry.xlsx", index=False)
             print(f"    ✓ pair_signals_entry.xlsx ({len(df_entry):,} ENTRY pairs)")
             send_telegram_alert(df_entry, alert_type="ENTRY")
-            print("    📱 Telegram ENTRY alert sent!")
 
         if not df_wait.empty:
             df_wait[final_columns].to_excel(f"{output_dir}/pair_signals_wait.xlsx", index=False)
             print(f"    ✓ pair_signals_wait.xlsx ({len(df_wait):,} WAIT pairs)")
             df_wait_top10 = df_wait.nlargest(10, ['Net_Score', 'Abs_Z'])
             send_telegram_alert(df_wait_top10, alert_type="WAIT")
-            print("    📱 Telegram WAIT alert sent!")
 
         df_top10 = df_entry.nlargest(10, ['Net_Score', 'Abs_Z']) if not df_entry.empty else df.nlargest(10, ['Net_Score', 'Abs_Z'])
         df_top10[final_columns].to_excel(f"{output_dir}/pair_signals_top10.xlsx", index=False)
@@ -848,15 +830,6 @@ def main():
         wait_count = len(df[df['Entry_Status'] == '⏳ WAIT'])
         print(f"    ENTRY PAIRS: {entry_count:,}")
         print(f"    WAIT PAIRS: {wait_count:,}")
-
-        if entry_count > 0:
-            print("\n📈 TOP ENTRY PAIRS:")
-            top = df[df['Entry_Status'] == '✅ ENTRY'].nlargest(5, ['Net_Score', 'Abs_Z'])[
-                ['Ticker1', 'Action1', 'Ticker2', 'Action2', 
-                 'Net_Score', 'Z_Score', 'Abs_Z', 'Trade_Quality']
-            ]
-            for _, row in top.iterrows():
-                print(f"    {row['Ticker1']:15} {row['Action1']:4} {row['Ticker2']:15} {row['Action2']:4} | Net={row['Net_Score']} | Z={row['Z_Score']:.2f} | AbsZ={row['Abs_Z']:.2f} | Quality={row['Trade_Quality']}")
     else:
         print("\n💡 No final pairs found. Try lowering thresholds.")
 
