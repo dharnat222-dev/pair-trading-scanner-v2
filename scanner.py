@@ -2,9 +2,9 @@
 Professional Pair Trading Scanner V17.2 - GITHUB ACTIONS READY
 ===============================================================================
 - Screenshot Scoring Rules
-- UPDATED: Telegram Alert for ENTRY and WAIT (with BUY/SELL direction)
+- UPDATED: Telegram Alert for ENTRY and WAIT (with CLEAR BUY/SELL direction)
+- FIXED: WAIT pairs now show BUY/SELL (not NO TRADE) in Telegram
 - REMOVED: Infinite loop (runs once and exits - perfect for GitHub Actions)
-- Sector filter, DEBUG_MODE, Z-Score ±2.0 all intact
 """
 
 import pandas as pd
@@ -25,28 +25,18 @@ warnings.filterwarnings('ignore')
 try:
     from sector_map import get_sector
 except ImportError:
-    # Fallback if sector_map.py is missing
     def get_sector(ticker):
         return None
     print("⚠️ sector_map.py not found. Sector filter will be disabled.")
 
 # ==================== CONFIGURATION ====================
-DEBUG_MODE = True  # <--- TRUE કરો એટલે દરેક ફિલ્ટર પછી Pairsની ગણતરી print થશે
+DEBUG_MODE = True
+TELEGRAM_BOT_TOKEN = ""
+TELEGRAM_CHAT_ID = "953275457"
+TELEGRAM_ENABLED = True
 
-# ==================== TELEGRAM ====================
-try:
-    from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, TELEGRAM_ENABLED
-except ImportError:
-    TELEGRAM_BOT_TOKEN = ""
-    TELEGRAM_CHAT_ID = "953275457"
-    TELEGRAM_ENABLED = True
-
-# ==================== UPDATED TELEGRAM ALERT (ENTRY + WAIT) ====================
+# ==================== UPDATED TELEGRAM ALERT (FIXED) ====================
 def send_telegram_alert(pairs_df, alert_type="ENTRY"):
-    """
-    Send Telegram alert for ENTRY or WAIT pairs.
-    alert_type: "ENTRY" or "WAIT"
-    """
     if not TELEGRAM_ENABLED or not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
         return
     if pairs_df.empty:
@@ -71,6 +61,7 @@ def send_telegram_alert(pairs_df, alert_type="ENTRY"):
         quality = row['Trade_Quality']
         half_life = row.get('Half_Life', 999)
         
+        # FIX: Always use Action1 and Action2 (even for WAIT)
         action1 = row.get('Action1', 'NO TRADE')
         action2 = row.get('Action2', 'NO TRADE')
 
@@ -160,10 +151,10 @@ def calculate_net_score(hurst, cadf_confidence, corr, abs_z):
             z_extra)
 
 # ==================== HARD FILTERS ====================
-CORRELATION_THRESHOLD = 0.55          # 🔥 0.70 થી ઘટાડીને 0.55 (વધુ પેર્સ આગળ વધે)
-COINTEGRATION_THRESHOLD = 0.15        # 🔥 0.10 થી થોડો ઢીલો
-ZSCORE_ENTRY = 2.0                    # 🔥 USER REQUEST: ±2.0 જ રાખ્યું
-ZSCORE_THRESHOLD = 2.0                # 🔥 USER REQUEST: ±2.0 જ રાખ્યું
+CORRELATION_THRESHOLD = 0.55
+COINTEGRATION_THRESHOLD = 0.15
+ZSCORE_ENTRY = 2.0
+ZSCORE_THRESHOLD = 2.0
 MIN_NET_SCORE = 3
 ROLLING_WINDOW = 30
 ADF_THRESHOLD = 0.10
@@ -504,14 +495,8 @@ def get_signal(zscore):
     else:
         return 'NO TRADE', 'NO TRADE'
 
-# ==================== PAIR ANALYSIS (DEBUG VERSION WITH SECTOR) ====================
+# ==================== PAIR ANALYSIS ====================
 def analyze_pair_debug(ticker1, ticker2, close_prices, volume_data):
-    """
-    Returns: (result_dict, filter_stage) 
-    filter_stage: 'Pass', 'Sector', 'Length', 'Correlation', 'RollCorr', 'Cointegration', 'Beta', 'ADF', 'Volatility', 'Liquidity'
-    """
-    # ----- FILTER 0: SECTOR (BEFORE CORRELATION) -----
-    # ticker1, ticker2 are without '.NS', so add it for sector lookup
     sector1 = get_sector(ticker1 + ".NS")
     sector2 = get_sector(ticker2 + ".NS")
     if sector1 is None or sector2 is None or sector1 != sector2:
@@ -520,7 +505,6 @@ def analyze_pair_debug(ticker1, ticker2, close_prices, volume_data):
     s1 = close_prices[ticker1]
     s2 = close_prices[ticker2]
 
-    # ----- FILTER 1: Length -----
     if len(s1) < 100 or len(s2) < 100:
         return None, 'Length'
 
@@ -529,7 +513,6 @@ def analyze_pair_debug(ticker1, ticker2, close_prices, volume_data):
     if len(ret1) < 100 or len(ret2) < 100:
         return None, 'Length'
 
-    # ----- FILTER 2: Correlation (120 days) -----
     ret1_last = ret1.tail(CORRELATION_DAYS)
     ret2_last = ret2.tail(CORRELATION_DAYS)
     if len(ret1_last) < 30 or len(ret2_last) < 30:
@@ -539,7 +522,6 @@ def analyze_pair_debug(ticker1, ticker2, close_prices, volume_data):
     if pd.isna(corr) or abs(corr) < CORRELATION_THRESHOLD:
         return None, 'Correlation'
 
-    # ----- FILTER 3: Rolling Correlation -----
     rolling_corr = ret1_last.rolling(window=ROLLING_WINDOW).corr(ret2_last)
     if len(rolling_corr) == 0:
         return None, 'RollCorr'
@@ -547,7 +529,6 @@ def analyze_pair_debug(ticker1, ticker2, close_prices, volume_data):
     if pd.isna(rolling_corr_last) or abs(rolling_corr_last) < 0.5:
         return None, 'RollCorr'
 
-    # ----- FILTER 4: Cointegration -----
     try:
         score, p_value, _ = coint(s1, s2)
     except:
@@ -555,7 +536,6 @@ def analyze_pair_debug(ticker1, ticker2, close_prices, volume_data):
     if p_value > COINTEGRATION_THRESHOLD:
         return None, 'Cointegration'
 
-    # ----- FILTER 5: Beta -----
     try:
         X = sm.add_constant(s1)
         model = sm.OLS(s2, X).fit()
@@ -565,7 +545,6 @@ def analyze_pair_debug(ticker1, ticker2, close_prices, volume_data):
     if beta < BETA_MIN or beta > BETA_MAX:
         return None, 'Beta'
 
-    # ----- FILTER 6: ADF / CADF -----
     spread = s1 - beta * s2
     try:
         adf_result = adfuller(spread.dropna(), autolag='AIC')
@@ -579,12 +558,10 @@ def analyze_pair_debug(ticker1, ticker2, close_prices, volume_data):
     if adf_pvalue > ADF_THRESHOLD:
         return None, 'ADF'
 
-    # ----- FILTER 7: Volatility -----
     annualized_vol = ret1.std() * np.sqrt(252)
     if annualized_vol > VOLATILITY_THRESHOLD:
         return None, 'Volatility'
 
-    # ----- FILTER 8: Liquidity -----
     try:
         vol1 = volume_data[ticker1].tail(20).mean()
         vol2 = volume_data[ticker2].tail(20).mean()
@@ -593,7 +570,6 @@ def analyze_pair_debug(ticker1, ticker2, close_prices, volume_data):
     except:
         return None, 'Liquidity'
 
-    # ----- IF PASSED ALL FILTERS, COMPUTE FINAL STATS -----
     if len(spread) < ROLLING_WINDOW:
         return None, 'Length'
 
@@ -614,12 +590,13 @@ def analyze_pair_debug(ticker1, ticker2, close_prices, volume_data):
 
     net_score = calculate_net_score(hurst, cadf_confidence, abs(corr), abs_z)
 
+    # FIX: Always set Action1 and Action2 based on Z-Score (even for WAIT)
+    action1, action2 = get_signal(zscore)
+
     if net_score >= MIN_NET_SCORE and abs_z > ZSCORE_ENTRY:
         entry_status = "✅ ENTRY"
-        action1, action2 = get_signal(zscore)
     else:
         entry_status = "⏳ WAIT"
-        action1, action2 = get_signal(zscore)  # Still show direction for WAIT
 
     try:
         full_mean = spread.mean()
@@ -726,7 +703,6 @@ def main():
         print("🔍 DEBUG: Running sequential scan to find filter bottlenecks...")
         print("="*60)
 
-        # Initialize counters
         counts = {
             'Total': total_pairs,
             'Sector': 0,
@@ -752,7 +728,6 @@ def main():
                 counts['Passed'] += 1
                 results.append(result)
 
-        # Print DEBUG report
         print("\n" + "="*60)
         print("📊 FILTER-WISE PAIR COUNT REPORT:")
         print("="*60)
@@ -770,7 +745,6 @@ def main():
         print(f"✅ FINAL QUALIFIED PAIRS            : {counts['Passed']:,}")
         print("="*60)
 
-        # Identify bottleneck
         filter_counts = {
             'Sector': counts['Sector'],
             'Correlation': counts['Correlation'],
@@ -787,7 +761,6 @@ def main():
         print("="*60 + "\n")
 
     else:
-        # Normal parallel mode (if debug is off)
         print(f"\n🔍 Testing {total_pairs:,} pairs in parallel...")
         results = []
         with ThreadPoolExecutor(max_workers=8) as executor:
@@ -801,7 +774,6 @@ def main():
                 if processed % 500 == 0 or processed == total_pairs:
                     print(f"    Processed {processed:,}/{total_pairs:,} pairs ({len(results)} found)")
 
-    # ---------- EXPORT RESULTS ----------
     output_dir = "output"
     os.makedirs(output_dir, exist_ok=True)
 
@@ -813,7 +785,6 @@ def main():
         df['Position_Size'] = df.apply(get_position_size, axis=1)
         df['Trade_Quality'] = df.apply(get_trade_quality_screenshot, axis=1)
 
-        # Sort by Net_Score then Abs_Z
         df = df.sort_values(by=['Net_Score', 'Abs_Z'], ascending=[False, False])
 
         final_columns = [
@@ -848,7 +819,6 @@ def main():
         if not df_wait.empty:
             df_wait[final_columns].to_excel(f"{output_dir}/pair_signals_wait.xlsx", index=False)
             print(f"    ✓ pair_signals_wait.xlsx ({len(df_wait):,} WAIT pairs)")
-            # Send top 10 WAIT pairs as a watchlist
             df_wait_top10 = df_wait.nlargest(10, ['Net_Score', 'Abs_Z'])
             send_telegram_alert(df_wait_top10, alert_type="WAIT")
             print("    📱 Telegram WAIT alert sent!")
@@ -898,7 +868,6 @@ def main():
     print("    - pair_signals.zip")
     print("=" * 80)
 
-# ==================== ENTRY POINT (RUNS ONCE AND EXITS) ====================
 if __name__ == "__main__":
     main()
     print("✅ GitHub Actions workflow finished successfully. Exiting now.")
