@@ -1,10 +1,9 @@
 """
-Professional Pair Trading Scanner V17.2 - GITHUB ACTIONS READY
+Professional Pair Trading Scanner V17.2 - CONFIG BASED TELEGRAM
 ===============================================================================
-- Screenshot Scoring Rules
-- UPDATED: Telegram Alert for ENTRY and WAIT (with CLEAR BUY/SELL direction)
-- FIXED: WAIT pairs now show BUY/SELL (not NO TRADE) in Telegram
-- REMOVED: Infinite loop (runs once and exits - perfect for GitHub Actions)
+- Reads Telegram credentials from config.py
+- WAIT pairs show BUY/SELL direction (not NO TRADE)
+- All filters intact, runs once and exits
 """
 
 import pandas as pd
@@ -29,17 +28,21 @@ except ImportError:
         return None
     print("⚠️ sector_map.py not found. Sector filter will be disabled.")
 
-# ==================== CONFIGURATION ====================
-DEBUG_MODE = True
-TELEGRAM_BOT_TOKEN = "7381946682:AAH7n-jj0LkG8VodDg6YAwQFt-NbJNh-X-8"  # <-- તમારો Token
-TELEGRAM_CHAT_ID = "953275457"  # <-- તમારો Chat ID
-TELEGRAM_ENABLED = True
+# ==================== TELEGRAM (FROM CONFIG) ====================
+try:
+    from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, TELEGRAM_ENABLED
+except ImportError:
+    TELEGRAM_BOT_TOKEN = ""
+    TELEGRAM_CHAT_ID = "953275457"
+    TELEGRAM_ENABLED = True
 
-# ==================== UPDATED TELEGRAM ALERT (ENTRY + WAIT) ====================
 def send_telegram_alert(pairs_df, alert_type="ENTRY"):
+    """Send Telegram alert using config credentials"""
     if not TELEGRAM_ENABLED or not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
+        print(f"⚠️ Telegram disabled or missing credentials (Token: {'✅' if TELEGRAM_BOT_TOKEN else '❌'}, ChatID: {'✅' if TELEGRAM_CHAT_ID else '❌'})")
         return
     if pairs_df.empty:
+        print("⚠️ pairs_df is empty")
         return
 
     if alert_type == "ENTRY":
@@ -64,6 +67,7 @@ def send_telegram_alert(pairs_df, alert_type="ENTRY"):
         action1 = row.get('Action1', 'NO TRADE')
         action2 = row.get('Action2', 'NO TRADE')
 
+        # Build clear action line
         if action1 == 'BUY' and action2 == 'SELL':
             action_line = f"🟩 BUY *{t1}*  &  🟥 SELL *{t2}*"
         elif action1 == 'SELL' and action2 == 'BUY':
@@ -105,11 +109,29 @@ def send_telegram_alert(pairs_df, alert_type="ENTRY"):
     try:
         response = requests.post(url, data=payload, timeout=10)
         if response.status_code == 200:
-            print(f"✅ Telegram {alert_type} alert sent!")
+            print(f"✅ Telegram {alert_type} alert sent! ({count} pairs)")
+        else:
+            print(f"❌ Telegram error: {response.status_code} - {response.text}")
     except Exception as e:
-        print(f"⚠️ Telegram error: {e}")
+        print(f"⚠️ Telegram connection error: {e}")
 
-# ==================== SCREENSHOT SCORING RULES ====================
+# ==================== CONFIGURATION ====================
+DEBUG_MODE = True
+ZSCORE_ENTRY = 2.0
+ZSCORE_THRESHOLD = 2.0
+MIN_NET_SCORE = 3
+ROLLING_WINDOW = 30
+CORRELATION_THRESHOLD = 0.55
+COINTEGRATION_THRESHOLD = 0.15
+ADF_THRESHOLD = 0.10
+BETA_MIN = 0.50
+BETA_MAX = 1.50
+VOLATILITY_THRESHOLD = 0.60
+LIQUIDITY_THRESHOLD = 50000
+CORRELATION_DAYS = 120
+USE_MOCK_API = True
+
+# ==================== SCORING FUNCTIONS ====================
 def get_hurst_score(hurst):
     if hurst < 0.60:
         return 1
@@ -146,21 +168,6 @@ def calculate_net_score(hurst, cadf_confidence, corr, abs_z):
             get_cadf_score(cadf_confidence) +
             get_correlation_score(corr) +
             z_extra)
-
-# ==================== HARD FILTERS ====================
-CORRELATION_THRESHOLD = 0.55
-COINTEGRATION_THRESHOLD = 0.15
-ZSCORE_ENTRY = 2.0
-ZSCORE_THRESHOLD = 2.0
-MIN_NET_SCORE = 3
-ROLLING_WINDOW = 30
-ADF_THRESHOLD = 0.10
-BETA_MIN = 0.50
-BETA_MAX = 1.50
-VOLATILITY_THRESHOLD = 0.60
-LIQUIDITY_THRESHOLD = 50000
-USE_MOCK_API = True
-CORRELATION_DAYS = 120
 
 # ==================== SMARTAPI MOCK ====================
 if USE_MOCK_API:
@@ -492,7 +499,7 @@ def get_signal(zscore):
     else:
         return 'NO TRADE', 'NO TRADE'
 
-# ==================== PAIR ANALYSIS (WITH FIXED BUY/SELL FOR WAIT) ====================
+# ==================== PAIR ANALYSIS ====================
 def analyze_pair_debug(ticker1, ticker2, close_prices, volume_data):
     sector1 = get_sector(ticker1 + ".NS")
     sector2 = get_sector(ticker2 + ".NS")
@@ -587,7 +594,7 @@ def analyze_pair_debug(ticker1, ticker2, close_prices, volume_data):
 
     net_score = calculate_net_score(hurst, cadf_confidence, abs(corr), abs_z)
 
-    # 🔥 FIX: Always set Action based on Z-Score (even for WAIT)
+    # FIX: Always set action based on Z-Score (even for WAIT)
     action1, action2 = get_signal(zscore)
 
     if net_score >= MIN_NET_SCORE and abs_z > ZSCORE_ENTRY:
@@ -659,7 +666,7 @@ def analyze_pair_debug(ticker1, ticker2, close_prices, volume_data):
 # ==================== MAIN ====================
 def main():
     print("=" * 80)
-    print("🚀 PROFESSIONAL PAIR TRADING SCANNER V17.2 - WITH SECTOR FILTER")
+    print("🚀 PROFESSIONAL PAIR TRADING SCANNER V17.2 - CONFIG BASED")
     print("=" * 80)
     print("📋 SCREENSHOT RULES APPLIED:")
     print(f"   • Sector filter (SAME sector required)")
