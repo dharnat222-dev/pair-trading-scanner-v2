@@ -2,8 +2,8 @@
 Professional Pair Trading Scanner V17.2 - GITHUB ACTIONS READY
 ===============================================================================
 - Screenshot Scoring Rules
-- UPDATED: Telegram Alert with CLEAR BUY/SELL (ticker names included)
-- REMOVED: Infinite loop (now runs once and exits - perfect for GitHub Actions)
+- UPDATED: Telegram Alert for ENTRY and WAIT (with BUY/SELL direction)
+- REMOVED: Infinite loop (runs once and exits - perfect for GitHub Actions)
 - Sector filter, DEBUG_MODE, Z-Score ±2.0 all intact
 """
 
@@ -41,26 +41,38 @@ except ImportError:
     TELEGRAM_CHAT_ID = "953275457"
     TELEGRAM_ENABLED = True
 
-# ==================== UPDATED TELEGRAM ALERT (CLEAR BUY/SELL) ====================
-def send_telegram_alert(pairs_df):
+# ==================== UPDATED TELEGRAM ALERT (ENTRY + WAIT) ====================
+def send_telegram_alert(pairs_df, alert_type="ENTRY"):
     """
-    Sends a Telegram message with clear BUY/SELL instructions.
-    Example: "🟩 BUY ONGC  &  🟥 SELL OIL"
+    Send Telegram alert for ENTRY or WAIT pairs.
+    alert_type: "ENTRY" or "WAIT"
     """
     if not TELEGRAM_ENABLED or not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
         return
     if pairs_df.empty:
         return
 
-    message = "🚨 *PAIRS TRADING ALERT* 🚨\n" + "=" * 30 + "\n\n"
+    if alert_type == "ENTRY":
+        title = "🚨 *PAIRS TRADING ALERT* 🚨"
+        footer = "✅ Ready to trade!"
+    else:
+        title = "📋 *WAITING LIST (Watch These Pairs)*"
+        footer = "⏳ Wait for Z-Score to cross ±2.0"
+
+    message = f"{title}\n" + "=" * 30 + "\n\n"
     count = 0
     for _, row in pairs_df.iterrows():
         if count >= 10:
             break
         t1 = row['Ticker1']
         t2 = row['Ticker2']
-        action1 = row['Action1']  # 'BUY' or 'SELL'
-        action2 = row['Action2']
+        zscore = row['Z_Score']
+        net = row['Net_Score']
+        quality = row['Trade_Quality']
+        half_life = row.get('Half_Life', 999)
+        
+        action1 = row.get('Action1', 'NO TRADE')
+        action2 = row.get('Action2', 'NO TRADE')
 
         # Build clear action line
         if action1 == 'BUY' and action2 == 'SELL':
@@ -70,23 +82,42 @@ def send_telegram_alert(pairs_df):
         else:
             action_line = f"{action1} {t1} / {action2} {t2}"
 
+        if alert_type == "WAIT":
+            # Show distance to entry
+            if zscore > 0:
+                distance = ZSCORE_ENTRY - zscore
+                need = f"Need Z ≥ +{ZSCORE_ENTRY}"
+            else:
+                distance = -ZSCORE_ENTRY - zscore
+                need = f"Need Z ≤ -{ZSCORE_ENTRY}"
+            distance_line = f"   📏 Distance: {distance:.2f} ({need})"
+            half_life_line = f"   ⏳ Est. Wait: {half_life:.1f} days (Half-Life)" if half_life != 999 else ""
+        else:
+            distance_line = ""
+            half_life_line = ""
+
         message += f"📊 *{t1}* ↔ *{t2}*\n"
-        message += f"   Net Score: {row['Net_Score']}\n"
-        message += f"   Z-Score: {row['Z_Score']:.2f}\n"
+        message += f"   Z-Score: {zscore:.2f}\n"
+        message += f"   Net Score: {net}\n"
+        message += f"   Quality: {quality}\n"
         message += f"   Action: {action_line}\n"
-        message += f"   Quality: {row['Trade_Quality']}\n"
+        if distance_line:
+            message += distance_line + "\n"
+        if half_life_line:
+            message += half_life_line + "\n"
         message += "-" * 20 + "\n"
         count += 1
 
     if count == 0:
         return
 
+    message += f"\n{footer}"
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
     payload = {'chat_id': TELEGRAM_CHAT_ID, 'text': message, 'parse_mode': 'Markdown'}
     try:
         response = requests.post(url, data=payload, timeout=10)
         if response.status_code == 200:
-            print("✅ Telegram alert sent!")
+            print(f"✅ Telegram {alert_type} alert sent!")
     except Exception as e:
         print(f"⚠️ Telegram error: {e}")
 
@@ -128,7 +159,7 @@ def calculate_net_score(hurst, cadf_confidence, corr, abs_z):
             get_correlation_score(corr) +
             z_extra)
 
-# ==================== HARD FILTERS (UPDATED) ====================
+# ==================== HARD FILTERS ====================
 CORRELATION_THRESHOLD = 0.55          # 🔥 0.70 થી ઘટાડીને 0.55 (વધુ પેર્સ આગળ વધે)
 COINTEGRATION_THRESHOLD = 0.15        # 🔥 0.10 થી થોડો ઢીલો
 ZSCORE_ENTRY = 2.0                    # 🔥 USER REQUEST: ±2.0 જ રાખ્યું
@@ -588,7 +619,7 @@ def analyze_pair_debug(ticker1, ticker2, close_prices, volume_data):
         action1, action2 = get_signal(zscore)
     else:
         entry_status = "⏳ WAIT"
-        action1, action2 = 'NO TRADE', 'NO TRADE'
+        action1, action2 = get_signal(zscore)  # Still show direction for WAIT
 
     try:
         full_mean = spread.mean()
@@ -811,12 +842,16 @@ def main():
         if not df_entry.empty:
             df_entry[final_columns].to_excel(f"{output_dir}/pair_signals_entry.xlsx", index=False)
             print(f"    ✓ pair_signals_entry.xlsx ({len(df_entry):,} ENTRY pairs)")
-            send_telegram_alert(df_entry)
-            print("    📱 Telegram alert sent!")
+            send_telegram_alert(df_entry, alert_type="ENTRY")
+            print("    📱 Telegram ENTRY alert sent!")
 
         if not df_wait.empty:
             df_wait[final_columns].to_excel(f"{output_dir}/pair_signals_wait.xlsx", index=False)
             print(f"    ✓ pair_signals_wait.xlsx ({len(df_wait):,} WAIT pairs)")
+            # Send top 10 WAIT pairs as a watchlist
+            df_wait_top10 = df_wait.nlargest(10, ['Net_Score', 'Abs_Z'])
+            send_telegram_alert(df_wait_top10, alert_type="WAIT")
+            print("    📱 Telegram WAIT alert sent!")
 
         df_top10 = df_entry.nlargest(10, ['Net_Score', 'Abs_Z']) if not df_entry.empty else df.nlargest(10, ['Net_Score', 'Abs_Z'])
         df_top10[final_columns].to_excel(f"{output_dir}/pair_signals_top10.xlsx", index=False)
@@ -840,7 +875,9 @@ def main():
 
     if not df.empty:
         entry_count = len(df[df['Entry_Status'] == '✅ ENTRY'])
+        wait_count = len(df[df['Entry_Status'] == '⏳ WAIT'])
         print(f"    ENTRY PAIRS: {entry_count:,}")
+        print(f"    WAIT PAIRS: {wait_count:,}")
 
         if entry_count > 0:
             print("\n📈 TOP ENTRY PAIRS:")
