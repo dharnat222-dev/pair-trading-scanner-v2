@@ -1,600 +1,291 @@
 """
-pair_engine.py - Fixed Production Engine
+Professional Pair Trading Scanner V17.2 - GITHUB ACTIONS READY
 ===============================================================================
-Fixes applied:
-1. Cache keys now include date index (NO LOOK-AHEAD)
-2. Z-Score percentile uses only data available at current date
-3. Beta recalculated when new data appears
-4. Proper LRU cache eviction
-5. No trading logic changed
+- Uses pair_engine.py for all calculations
+- Telegram alerts for ENTRY and WAIT
+- Runs once and exits
 """
 
-import logging
-import numpy as np
 import pandas as pd
-from statsmodels.tsa.stattools import coint, adfuller
-import statsmodels.api as sm
-from functools import lru_cache
-from typing import Optional, Tuple, Dict, Any, Union
-from dataclasses import dataclass, field
-from enum import Enum
-import hashlib
-from collections import OrderedDict
+import numpy as np
+import yfinance as yf
+from datetime import datetime, timedelta
+import os
+import zipfile
+import io
+import requests
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import warnings
 warnings.filterwarnings('ignore')
 
-# ==================== LOGGING SETUP ====================
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s | %(levelname)s | %(name)s | %(message)s',
-    datefmt='%Y-%m-%d %H:%M:%S'
-)
-logger = logging.getLogger(__name__)
+# ==================== IMPORT FROM PAIR ENGINE ====================
+from pair_engine import *
 
-# ==================== CONFIGURATION CONSTANTS ====================
-CORRELATION_THRESHOLD = 0.55
-COINTEGRATION_THRESHOLD = 0.15
-ZSCORE_ENTRY = 2.0
-ZSCORE_THRESHOLD = 2.0
-MIN_NET_SCORE = 3
-ROLLING_WINDOW = 30
-ADF_THRESHOLD = 0.10
-BETA_MIN = 0.50
-BETA_MAX = 1.50
-VOLATILITY_THRESHOLD = 0.60
-LIQUIDITY_THRESHOLD = 50000
-CORRELATION_DAYS = 120
-MIN_DATA_POINTS = 100
-CACHE_MAX_SIZE = 10000
-
-# ==================== SECTOR MAP ====================
+# ==================== TELEGRAM ====================
 try:
-    from sector_map import get_sector
+    from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, TELEGRAM_ENABLED
 except ImportError:
-    def get_sector(ticker):
-        return None
-    logger.warning("sector_map.py not found. Sector filter disabled.")
+    TELEGRAM_BOT_TOKEN = ""
+    TELEGRAM_CHAT_ID = "953275457"
+    TELEGRAM_ENABLED = True
 
-# ==================== SCORING FUNCTIONS (UNCHANGED) ====================
-def get_hurst_score(hurst: float) -> Union[int, float]:
-    if hurst < 0.60:
-        return 1
-    elif hurst < 0.70:
-        return 0.5
-    return 0
+def send_telegram_alert(pairs_df, alert_type="ENTRY"):
+    if not TELEGRAM_ENABLED or not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
+        return
+    if pairs_df.empty:
+        return
 
-def get_cadf_score(confidence: int) -> int:
-    if confidence >= 99:
-        return 3
-    elif confidence >= 95:
-        return 2
-    elif confidence >= 90:
-        return 1
-    return 0
+    if alert_type == "ENTRY":
+        title = "🚨 *PAIRS TRADING ALERT* 🚨"
+        footer = "✅ Ready to trade!"
+    else:
+        title = "📋 *WAITING LIST (Watch These Pairs)*"
+        footer = "⏳ Wait for Z-Score to cross ±2.0"
 
-def get_correlation_score(corr: float) -> int:
-    if corr >= 0.80:
-        return 2
-    elif corr >= 0.70:
-        return 1
-    return 0
+    message = f"{title}\n" + "=" * 30 + "\n\n"
+    count = 0
+    for _, row in pairs_df.iterrows():
+        if count >= 10:
+            break
+        t1 = row['Ticker1']
+        t2 = row['Ticker2']
+        zscore = row['Z_Score']
+        net = row['Net_Score']
+        quality = row['Trade_Quality']
+        half_life = row.get('Half_Life', 999)
 
-def calculate_net_score(hurst: float, cadf_confidence: int, corr: float, abs_z: float) -> int:
-    z_extra = 0
-    if abs_z >= 2.5:
-        z_extra = 2
-    elif abs_z >= 2.0:
-        z_extra = 1
-    return (get_hurst_score(hurst) +
-            get_cadf_score(cadf_confidence) +
-            get_correlation_score(corr) +
-            z_extra)
+        action1 = row.get('Action1', 'NO TRADE')
+        action2 = row.get('Action2', 'NO TRADE')
 
-def get_cadf_confidence(adf_stat: float, critical_values: dict) -> int:
-    if adf_stat < critical_values['1%']:
-        return 99
-    elif adf_stat < critical_values['5%']:
-        return 95
-    elif adf_stat < critical_values['10%']:
-        return 90
-    return 0
-
-def get_signal(zscore: float) -> Tuple[str, str]:
-    if zscore > ZSCORE_ENTRY:
-        return 'SELL', 'BUY'
-    elif zscore < -ZSCORE_ENTRY:
-        return 'BUY', 'SELL'
-    return 'NO TRADE', 'NO TRADE'
-
-# ==================== STATISTICAL FUNCTIONS (UNCHANGED) ====================
-@lru_cache(maxsize=CACHE_MAX_SIZE)
-def _calculate_hurst_cached(series_tuple: tuple, min_window: int = 10, max_window: Optional[int] = None) -> float:
-    """Cached Hurst exponent calculation"""
-    series = pd.Series(series_tuple)
-    try:
-        if len(series) < 50:
-            return 0.5
-        if max_window is None:
-            max_window = len(series) // 4
-        if max_window < min_window + 2:
-            max_window = min(len(series)//2, 30)
-        
-        windows = np.unique(np.logspace(np.log10(min_window), np.log10(max_window),
-                                        num=15, dtype=int))
-        windows = windows[windows >= min_window]
-        flucts = []
-        
-        for w in windows:
-            if w < 2 or len(series) < 2*w:
-                continue
-            n_seg = len(series) // w
-            if n_seg < 2:
-                continue
-            rms = 0.0
-            for i in range(n_seg):
-                seg = series.iloc[i*w:(i+1)*w]
-                if len(seg) < 2:
-                    continue
-                x = np.arange(len(seg))
-                coeffs = np.polyfit(x, seg.values, 1)
-                trend = np.polyval(coeffs, x)
-                rms += np.std(seg - trend)
-            rms /= n_seg
-            flucts.append(rms)
-        
-        if len(flucts) < 3:
-            return 0.5
-        log_w = np.log(windows[:len(flucts)])
-        log_f = np.log(flucts)
-        coeffs = np.polyfit(log_w, log_f, 1)
-        return max(0.0, min(1.0, coeffs[0]))
-    except:
-        return 0.5
-
-def calculate_hurst_exponent(price_series: pd.Series) -> float:
-    return _calculate_hurst_cached(tuple(price_series.values))
-
-def calculate_half_life(spread: pd.Series) -> float:
-    try:
-        spread_lag = spread.shift(1).dropna()
-        spread_diff = spread.diff().dropna()
-        min_len = min(len(spread_lag), len(spread_diff))
-        if min_len < 10:
-            return float('inf')
-        
-        spread_lag = spread_lag.iloc[-min_len:]
-        spread_diff = spread_diff.iloc[-min_len:]
-        X = sm.add_constant(spread_lag)
-        model = sm.OLS(spread_diff, X).fit()
-        theta = model.params.iloc[1] if len(model.params) > 1 else -0.1
-        if theta >= 0:
-            return float('inf')
-        return -np.log(2) / theta
-    except:
-        return float('inf')
-
-# ==================== FIXED: LRU CACHE WITH DATE-AWARE KEYS ====================
-class LRUCache:
-    """Fixed LRU cache with automatic eviction and date-aware keys"""
-    
-    def __init__(self, max_size: int = CACHE_MAX_SIZE):
-        self.max_size = max_size
-        self._cache: OrderedDict = OrderedDict()
-        self._version_hash = self._compute_version_hash()
-        self.hits = 0
-        self.misses = 0
-    
-    @staticmethod
-    def _compute_version_hash() -> str:
-        """Compute hash of configuration to invalidate cache on config changes"""
-        config_str = f"{CORRELATION_THRESHOLD}_{COINTEGRATION_THRESHOLD}_{ZSCORE_ENTRY}_{MIN_NET_SCORE}"
-        return hashlib.md5(config_str.encode()).hexdigest()[:8]
-    
-    def _get_key(self, ticker1: str, ticker2: str, date_idx: int) -> str:
-        """FIXED: Cache key now includes date index to prevent look-ahead bias"""
-        return f"{self._version_hash}_{ticker1}_{ticker2}_{date_idx}"
-    
-    def get(self, ticker1: str, ticker2: str, date_idx: int) -> Optional[Any]:
-        """Get cached value for a specific date"""
-        key = self._get_key(ticker1, ticker2, date_idx)
-        if key in self._cache:
-            self.hits += 1
-            self._cache.move_to_end(key)
-            return self._cache[key]
-        self.misses += 1
-        return None
-    
-    def set(self, ticker1: str, ticker2: str, date_idx: int, value: Any) -> None:
-        """Set cached value for a specific date"""
-        key = self._get_key(ticker1, ticker2, date_idx)
-        self._cache[key] = value
-        self._cache.move_to_end(key)
-        
-        # LRU eviction
-        if len(self._cache) > self.max_size:
-            self._cache.popitem(last=False)
-    
-    def clear(self) -> None:
-        """Clear all caches"""
-        self._cache.clear()
-        self.hits = 0
-        self.misses = 0
-    
-    def stats(self) -> dict:
-        total = self.hits + self.misses
-        return {
-            'hits': self.hits,
-            'misses': self.misses,
-            'hit_rate': (self.hits / total * 100) if total > 0 else 0,
-            'size': len(self._cache)
-        }
-
-# ==================== FIXED: PAIR ANALYSIS ENGINE ====================
-class PairAnalyzer:
-    """
-    Fixed pair analysis engine with NO LOOK-AHEAD bias.
-    """
-    
-    def __init__(self):
-        self._coint_cache = LRUCache()
-        self._adf_cache = LRUCache()
-        self._beta_cache = LRUCache()
-        self._hurst_cache = LRUCache()
-        self._sector_cache = {}
-        self._stats = {
-            'filter_counts': {
-                'Sector': 0, 'Length': 0, 'Correlation': 0, 'RollCorr': 0,
-                'Cointegration': 0, 'Beta': 0, 'ADF': 0, 'Volatility': 0,
-                'Liquidity': 0, 'NetScore': 0, 'Passed': 0
-            }
-        }
-        # Pre-compute sectors
-        self._build_sector_cache()
-    
-    def _build_sector_cache(self) -> None:
-        """Pre-compute sector for all tickers once"""
-        # This will be populated from the ticker universe
-        pass
-    
-    def _get_sector(self, ticker: str) -> Optional[str]:
-        """Get sector with caching"""
-        if ticker not in self._sector_cache:
-            self._sector_cache[ticker] = get_sector(ticker)
-        return self._sector_cache[ticker]
-    
-    def _get_coint(self, s1: pd.Series, s2: pd.Series, ticker1: str, ticker2: str, date_idx: int) -> float:
-        """FIXED: Cointegration with date-aware cache"""
-        cached = self._coint_cache.get(ticker1, ticker2, date_idx)
-        if cached is not None:
-            return cached
-        try:
-            _, p_value, _ = coint(s1, s2)
-            result = p_value
-        except:
-            result = 1.0
-        self._coint_cache.set(ticker1, ticker2, date_idx, result)
-        return result
-    
-    def _get_adf(self, spread: pd.Series, ticker1: str, ticker2: str, date_idx: int) -> tuple:
-        """FIXED: ADF with date-aware cache"""
-        cached = self._adf_cache.get(ticker1, ticker2, date_idx)
-        if cached is not None:
-            return cached
-        try:
-            adf_result = adfuller(spread.dropna(), autolag='AIC')
-            result = (adf_result[0], adf_result[1], adf_result[4])
-        except:
-            result = (0, 0.10, {'1%': -3.43, '5%': -2.86, '10%': -2.57})
-        self._adf_cache.set(ticker1, ticker2, date_idx, result)
-        return result
-    
-    def _get_beta(self, s1: pd.Series, s2: pd.Series, ticker1: str, ticker2: str, date_idx: int) -> float:
-        """FIXED: Beta with date-aware cache"""
-        cached = self._beta_cache.get(ticker1, ticker2, date_idx)
-        if cached is not None:
-            return cached
-        try:
-            X = sm.add_constant(s1)
-            model = sm.OLS(s2, X).fit()
-            beta = model.params.iloc[1] if len(model.params) > 1 else 1.0
-        except:
-            beta, _ = np.polyfit(s1.values, s2.values, 1)
-        self._beta_cache.set(ticker1, ticker2, date_idx, beta)
-        return beta
-    
-    def _get_hurst(self, spread: pd.Series, ticker1: str, ticker2: str, date_idx: int) -> float:
-        """FIXED: Hurst with date-aware cache"""
-        cached = self._hurst_cache.get(ticker1, ticker2, date_idx)
-        if cached is not None:
-            return cached
-        hurst = calculate_hurst_exponent(spread)
-        self._hurst_cache.set(ticker1, ticker2, date_idx, hurst)
-        return hurst
-    
-    def analyze_pair(self, ticker1: str, ticker2: str, close_prices: pd.DataFrame, 
-                     volume_data: pd.DataFrame, date_idx: Optional[int] = None) -> Tuple[Optional[dict], Optional[str]]:
-        """
-        Analyze a pair using identical scanner.py logic.
-        FIXED: NO LOOK-AHEAD bias. Uses only data up to date_idx.
-        Returns (result_dict, filter_stage) or (None, stage)
-        """
-        # Sector filter (pre-computed)
-        sector1 = self._get_sector(ticker1 + ".NS")
-        sector2 = self._get_sector(ticker2 + ".NS")
-        if sector1 is None or sector2 is None or sector1 != sector2:
-            self._stats['filter_counts']['Sector'] += 1
-            return None, "Sector"
-
-        # Get data up to current date (NO LOOK-AHEAD)
-        if date_idx is not None:
-            s1 = close_prices[ticker1].iloc[:date_idx+1]
-            s2 = close_prices[ticker2].iloc[:date_idx+1]
-            vol1 = volume_data[ticker1].iloc[:date_idx+1]
-            vol2 = volume_data[ticker2].iloc[:date_idx+1]
+        if action1 == 'BUY' and action2 == 'SELL':
+            action_line = f"🟩 BUY *{t1}*  &  🟥 SELL *{t2}*"
+        elif action1 == 'SELL' and action2 == 'BUY':
+            action_line = f"🟥 SELL *{t1}*  &  🟩 BUY *{t2}*"
         else:
-            s1 = close_prices[ticker1]
-            s2 = close_prices[ticker2]
-            vol1 = volume_data[ticker1]
-            vol2 = volume_data[ticker2]
+            action_line = f"{action1} {t1} / {action2} {t2}"
 
-        # Length check
-        if len(s1) < MIN_DATA_POINTS or len(s2) < MIN_DATA_POINTS:
-            self._stats['filter_counts']['Length'] += 1
-            return None, 'Length'
-
-        ret1 = s1.pct_change().dropna()
-        ret2 = s2.pct_change().dropna()
-        if len(ret1) < MIN_DATA_POINTS or len(ret2) < MIN_DATA_POINTS:
-            self._stats['filter_counts']['Length'] += 1
-            return None, 'Length'
-
-        # Correlation
-        ret1_last = ret1.tail(CORRELATION_DAYS)
-        ret2_last = ret2.tail(CORRELATION_DAYS)
-        if len(ret1_last) < 30 or len(ret2_last) < 30:
-            self._stats['filter_counts']['Length'] += 1
-            return None, 'Length'
-
-        corr = ret1_last.corr(ret2_last)
-        if pd.isna(corr) or abs(corr) < CORRELATION_THRESHOLD:
-            self._stats['filter_counts']['Correlation'] += 1
-            return None, 'Correlation'
-
-        # Rolling Correlation
-        rolling_corr = ret1_last.rolling(window=ROLLING_WINDOW).corr(ret2_last)
-        if len(rolling_corr) == 0:
-            self._stats['filter_counts']['RollCorr'] += 1
-            return None, 'RollCorr'
-        rolling_corr_last = rolling_corr.iloc[-1]
-        if pd.isna(rolling_corr_last) or abs(rolling_corr_last) < 0.5:
-            self._stats['filter_counts']['RollCorr'] += 1
-            return None, 'RollCorr'
-
-        # Cointegration (date-aware)
-        coint_p = self._get_coint(s1, s2, ticker1, ticker2, date_idx or 0)
-        if coint_p > COINTEGRATION_THRESHOLD:
-            self._stats['filter_counts']['Cointegration'] += 1
-            return None, 'Cointegration'
-
-        # Beta (date-aware)
-        beta = self._get_beta(s1, s2, ticker1, ticker2, date_idx or 0)
-        if beta < BETA_MIN or beta > BETA_MAX:
-            self._stats['filter_counts']['Beta'] += 1
-            return None, 'Beta'
-
-        # ADF / CADF (date-aware)
-        spread = s1 - beta * s2
-        adf_stat, adf_pvalue, critical_values = self._get_adf(spread, ticker1, ticker2, date_idx or 0)
-        if adf_pvalue > ADF_THRESHOLD:
-            self._stats['filter_counts']['ADF'] += 1
-            return None, 'ADF'
-        cadf_confidence = get_cadf_confidence(adf_stat, critical_values)
-
-        # Volatility
-        annualized_vol = ret1.std() * np.sqrt(252)
-        if annualized_vol > VOLATILITY_THRESHOLD:
-            self._stats['filter_counts']['Volatility'] += 1
-            return None, 'Volatility'
-
-        # Liquidity
-        try:
-            vol1_mean = vol1.tail(20).mean()
-            vol2_mean = vol2.tail(20).mean()
-            if vol1_mean < LIQUIDITY_THRESHOLD or vol2_mean < LIQUIDITY_THRESHOLD:
-                self._stats['filter_counts']['Liquidity'] += 1
-                return None, 'Liquidity'
-        except:
-            self._stats['filter_counts']['Liquidity'] += 1
-            return None, 'Liquidity'
-
-        # Final stats
-        if len(spread) < ROLLING_WINDOW:
-            self._stats['filter_counts']['Length'] += 1
-            return None, 'Length'
-
-        rolling_mean = spread.rolling(window=ROLLING_WINDOW).mean()
-        rolling_std = spread.rolling(window=ROLLING_WINDOW).std()
-        last_spread = spread.iloc[-1]
-        last_mean = rolling_mean.iloc[-1]
-        last_std = rolling_std.iloc[-1]
-
-        if pd.isna(last_mean) or pd.isna(last_std) or last_std == 0:
-            self._stats['filter_counts']['Length'] += 1
-            return None, 'Length'
-
-        zscore = (last_spread - last_mean) / last_std
-        abs_z = abs(zscore)
-
-        hurst = self._get_hurst(spread, ticker1, ticker2, date_idx or 0)
-        half_life = calculate_half_life(spread)
-        net_score = calculate_net_score(hurst, cadf_confidence, abs(corr), abs_z)
-
-        action1, action2 = get_signal(zscore)
-
-        if net_score >= MIN_NET_SCORE and abs_z > ZSCORE_ENTRY:
-            entry_status = "✅ ENTRY"
-        else:
-            entry_status = "⏳ WAIT"
-
-        # FIXED: Percentile calculated using ONLY data up to current date
-        if date_idx is not None:
-            # Use only data up to current date
-            historical_spread = spread.iloc[:-1] if len(spread) > 1 else spread
-        else:
-            historical_spread = spread
-        
-        try:
-            full_mean = historical_spread.mean()
-            full_std = historical_spread.std()
-            if full_std > 0:
-                full_z_scores = (historical_spread - full_mean) / full_std
-                zscore_percentile = (full_z_scores < zscore).sum() / len(full_z_scores) * 100
-                zscore_percentile = round(zscore_percentile, 2)
+        if alert_type == "WAIT":
+            if zscore > 0:
+                distance = ZSCORE_ENTRY - zscore
+                need = f"Need Z ≥ +{ZSCORE_ENTRY}"
             else:
-                zscore_percentile = 50.0
+                distance = -ZSCORE_ENTRY - zscore
+                need = f"Need Z ≤ -{ZSCORE_ENTRY}"
+            distance_line = f"   📏 Distance: {distance:.2f} ({need})"
+            half_life_line = f"   ⏳ Est. Wait: {half_life:.1f} days (Half-Life)" if half_life != 999 else ""
+        else:
+            distance_line = ""
+            half_life_line = ""
+
+        message += f"📊 *{t1}* ↔ *{t2}*\n"
+        message += f"   Z-Score: {zscore:.2f}\n"
+        message += f"   Net Score: {net}\n"
+        message += f"   Quality: {quality}\n"
+        message += f"   Action: {action_line}\n"
+        if distance_line:
+            message += distance_line + "\n"
+        if half_life_line:
+            message += half_life_line + "\n"
+        message += "-" * 20 + "\n"
+        count += 1
+
+    if count == 0:
+        return
+
+    message += f"\n{footer}"
+    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+    payload = {'chat_id': TELEGRAM_CHAT_ID, 'text': message, 'parse_mode': 'Markdown'}
+    try:
+        response = requests.post(url, data=payload, timeout=10)
+        if response.status_code == 200:
+            print(f"✅ Telegram {alert_type} alert sent!")
+    except Exception as e:
+        print(f"⚠️ Telegram error: {e}")
+
+# ==================== F&O STOCKS ====================
+def get_ticker_universe():
+    fno_stocks = get_fno_stocks_from_nse()
+    if not fno_stocks or len(fno_stocks) < 50:
+        fno_stocks = STATIC_FNO_STOCKS
+    return [s for s in fno_stocks if s not in BAD_TICKERS]
+
+TICKERS = get_ticker_universe()
+START_DATE = (datetime.now() - timedelta(days=365)).strftime("%Y-%m-%d")
+END_DATE = datetime.now().strftime("%Y-%m-%d")
+
+print(f"📊 Total stocks loaded: {len(TICKERS)}")
+
+# ==================== DATA FETCHING ====================
+def fetch_data_individual(tickers, start_date, end_date):
+    print(f"    Downloading {len(tickers)} stocks...")
+    close_data = {}
+    volume_data = {}
+    total = len(tickers)
+    for i, ticker in enumerate(tickers, 1):
+        try:
+            stock = yf.Ticker(ticker)
+            hist = stock.history(start=start_date, end=end_date, interval="1d")
+            if not hist.empty and len(hist) > 20:
+                clean = ticker.replace('.NS', '')
+                close_data[clean] = hist['Close']
+                volume_data[clean] = hist['Volume']
+            if i % 20 == 0:
+                print(f"    Downloaded {i}/{total} stocks ({len(close_data)} successful)")
         except:
-            zscore_percentile = 50.0
+            continue
+    print(f"    ✅ Loaded {len(close_data)}/{total} stocks")
+    close_df = pd.DataFrame(close_data).dropna()
+    volume_df = pd.DataFrame(volume_data).dropna()
+    common_idx = close_df.index.intersection(volume_df.index)
+    if len(common_idx) > 0:
+        close_df = close_df.loc[common_idx]
+        volume_df = volume_df.loc[common_idx]
+    return close_df, volume_df
 
-        distance_pct = ((last_spread - last_mean) / last_mean) * 100 if last_mean != 0 else 0
-        entry_spread = last_spread
-        target_spread = last_mean
-        stop_spread = last_mean + 3 * last_std
-        expected_move = abs(entry_spread - target_spread)
-        expected_return_pct = (expected_move / abs(entry_spread)) * 100 if entry_spread != 0 else 0
-        risk_reward = min(expected_move / (3 * last_std), 5.0) if last_std > 0 else 0
+# ==================== MAIN SCANNER ====================
+def main():
+    print("=" * 80)
+    print("🚀 PROFESSIONAL PAIR TRADING SCANNER V17.2")
+    print("=" * 80)
+    print(f"📋 FILTERS (SAME AS PAIR ENGINE):")
+    print(f"   • Sector filter: ON")
+    print(f"   • Correlation ≥ {CORRELATION_THRESHOLD}")
+    print(f"   • Rolling Correlation ≥ 0.50")
+    print(f"   • Cointegration p ≤ {COINTEGRATION_THRESHOLD}")
+    print(f"   • Beta ({BETA_MIN}-{BETA_MAX})")
+    print(f"   • ADF p ≤ {ADF_THRESHOLD}")
+    print(f"   • Volatility ≤ {VOLATILITY_THRESHOLD}")
+    print(f"   • Liquidity ≥ {LIQUIDITY_THRESHOLD}")
+    print(f"   • Net Score ≥ {MIN_NET_SCORE}")
+    print(f"   • Z-Score ≥ ±{ZSCORE_ENTRY} for entry")
+    print("=" * 80)
 
-        result = {
-            'Ticker1': ticker1, 'Ticker2': ticker2,
-            'Correlation': round(corr, 4),
-            'Rolling_Correlation': round(rolling_corr_last, 4),
-            'Cointegration_PValue': round(coint_p, 4),
-            'Z_Score': round(zscore, 4),
-            'Abs_Z': round(abs_z, 4),
-            'ZScore_Percentile': zscore_percentile,
-            'Beta': round(beta, 4),
-            'Volatility': round(annualized_vol, 4),
-            'Spread': round(last_spread, 4),
-            'Rolling_Mean': round(last_mean, 4),
-            'Rolling_Std': round(last_std, 4),
-            'Distance_Pct': round(distance_pct, 2),
-            'Avg_Volume_1': round(vol1_mean, 0),
-            'Avg_Volume_2': round(vol2_mean, 0),
-            'Half_Life': round(half_life, 2) if half_life != float('inf') else 999.99,
-            'Hurst': round(hurst, 4),
-            'CADF_Confidence': cadf_confidence,
-            'ADF_Statistic': round(adf_stat, 4),
-            'ADF_PValue': round(adf_pvalue, 4),
-            'Hurst_Score': get_hurst_score(hurst),
-            'CADF_Score': get_cadf_score(cadf_confidence),
-            'Correlation_Score': get_correlation_score(abs(corr)),
-            'Net_Score': net_score,
-            'Entry_Status': entry_status,
-            'Action1': action1,
-            'Action2': action2,
-            'Entry_Spread': round(entry_spread, 4),
-            'Target_Spread': round(target_spread, 4),
-            'Stop_Spread': round(stop_spread, 4),
-            'Expected_Move': round(expected_move, 4),
-            'Expected_Return_Pct': round(expected_return_pct, 2),
-            'Risk_Reward': round(risk_reward, 2),
-            'Same_Sector': True,
-            'Min_Net_Score_Required': MIN_NET_SCORE,
-            'ZScore_Entry_Threshold': ZSCORE_ENTRY,
-            'ZScore_Window': ROLLING_WINDOW
-        }
-        
-        self._stats['filter_counts']['Passed'] += 1
-        return result, 'Pass'
-    
-    def get_stats(self) -> dict:
-        """Return performance statistics with cache stats"""
-        return {
-            'filters': self._stats['filter_counts'],
-            'cache': {
-                'coint': self._coint_cache.stats(),
-                'adf': self._adf_cache.stats(),
-                'beta': self._beta_cache.stats(),
-                'hurst': self._hurst_cache.stats()
-            }
-        }
-    
-    def clear_cache(self):
-        """Clear all caches"""
-        self._coint_cache.clear()
-        self._adf_cache.clear()
-        self._beta_cache.clear()
-        self._hurst_cache.clear()
-        logger.info("All caches cleared")
+    print(f"\n📥 Fetching data...")
+    close_prices, volume_data = fetch_data_individual(TICKERS, START_DATE, END_DATE)
 
-# ==================== F&O STOCKS UNIVERSE (UNCHANGED) ====================
-STATIC_FNO_STOCKS = [
-    "RELIANCE.NS", "TCS.NS", "HDFCBANK.NS", "INFY.NS", "HINDUNILVR.NS",
-    "ICICIBANK.NS", "ITC.NS", "SBIN.NS", "BHARTIARTL.NS", "KOTAKBANK.NS",
-    "HCLTECH.NS", "WIPRO.NS", "AXISBANK.NS", "LT.NS", "ASIANPAINT.NS",
-    "MARUTI.NS", "SUNPHARMA.NS", "TITAN.NS", "ULTRACEMCO.NS", "BAJFINANCE.NS",
-    "NTPC.NS", "ONGC.NS", "POWERGRID.NS", "M&M.NS", "TATASTEEL.NS",
-    "JSWSTEEL.NS", "HDFCLIFE.NS", "SBILIFE.NS", "TECHM.NS", "NESTLEIND.NS",
-    "BRITANNIA.NS", "HINDALCO.NS", "GRASIM.NS", "DIVISLAB.NS", "DRREDDY.NS",
-    "CIPLA.NS", "APOLLOHOSP.NS", "COALINDIA.NS", "EICHERMOT.NS", "HEROMOTOCO.NS",
-    "BAJAJ-AUTO.NS", "TATACONSUM.NS", "TATAPOWER.NS", "VEDL.NS",
-    "INDUSINDBK.NS", "BANKBARODA.NS", "PNB.NS", "CANBK.NS", "IOC.NS",
-    "BPCL.NS", "GAIL.NS", "HAL.NS", "BEL.NS", "BHEL.NS",
-    "SAIL.NS", "ADANIPORTS.NS", "ADANIENT.NS", "ADANIGREEN.NS",
-    "AMBUJACEM.NS", "ACC.NS", "DABUR.NS", "MARICO.NS",
-    "GODREJCP.NS", "GODREJPROP.NS", "HAVELLS.NS", "VOLTAS.NS",
-    "CROMPTON.NS", "LAURUSLABS.NS", "BIOCON.NS", "LUPIN.NS",
-    "AUROPHARMA.NS", "GLENMARK.NS", "TORNTPHARM.NS", "ABB.NS", "SIEMENS.NS",
-    "BOSCHLTD.NS", "KALYANKJIL.NS", "MPHASIS.NS", "COFORGE.NS",
-    "PERSISTENT.NS", "MOTHERSON.NS", "ESCORTS.NS", "TVSMOTOR.NS",
-    "ASHOKLEY.NS", "APOLLOTYRE.NS", "PIDILITIND.NS",
-    "CHOLAFIN.NS", "MUTHOOTFIN.NS", "LICHSGFIN.NS", "PFC.NS", "RECLTD.NS",
-    "SUNTV.NS", "IDEA.NS", "JIOFIN.NS", "ASTRAL.NS",
-    "BERGEPAINT.NS", "INDIGO.NS", "RBLBANK.NS", "FEDERALBNK.NS",
-    "IDFCFIRSTB.NS", "BANDHANBNK.NS", "AUBANK.NS", "JINDALSTEL.NS",
-    "JSWENERGY.NS", "NMDC.NS", "HINDZINC.NS", "PETRONET.NS",
-    "HINDPETRO.NS", "KEI.NS", "VBL.NS", "IRCTC.NS", "IRFC.NS",
-    "RVNL.NS", "NBCC.NS", "POWERINDIA.NS", "LTF.NS", "M&MFIN.NS",
-    "DEEPAKNTR.NS", "ZYDUSLIFE.NS", "ALKEM.NS", "JUBLFOOD.NS",
-    "RADICO.NS", "IGL.NS", "MGL.NS", "IRB.NS"
-]
+    if close_prices.empty:
+        print("❌ No data available")
+        return
 
-BAD_TICKERS = ['LTIM.NS', 'GMRINFRA.NS', 'JSPL.NS', 'WHIRLPOOL.NS', 
-               'GALAXYSURF.NS', 'BAYERCROP.NS', 'CSBBANK.NS', 'BANKNIFTY.NS',
-               'NIFTYNXT50.NS', 'NIFTY.NS', 'FINNIFTY.NS', 'MIDCPNIFTY.NS']
+    print(f"\n✅ Loaded {len(close_prices.columns)} stocks")
+    tickers = list(close_prices.columns)
 
-# ==================== VALIDATION FUNCTIONS ====================
-def validate_against_scanner(original_results: list, new_results: list) -> bool:
-    """
-    Validate that new analysis produces IDENTICAL results to original scanner.
-    Returns True if identical, False otherwise.
-    """
-    if len(original_results) != len(new_results):
-        logger.error(f"Result count mismatch: {len(original_results)} vs {len(new_results)}")
-        return False
-    
-    for orig, new in zip(original_results, new_results):
-        # Check critical fields
-        critical_fields = [
-            'Z_Score', 'Net_Score', 'Correlation', 'Rolling_Correlation',
-            'Cointegration_PValue', 'Beta', 'Volatility', 'Hurst',
-            'CADF_Confidence', 'ADF_Statistic', 'ADF_PValue',
-            'Entry_Status', 'Action1', 'Action2', 'Entry_Spread',
-            'Target_Spread', 'Stop_Spread', 'Expected_Move',
-            'Expected_Return_Pct', 'Risk_Reward', 'Half_Life',
-            'Spread', 'Rolling_Mean', 'Rolling_Std', 'Distance_Pct'
+    if len(tickers) < 2:
+        print("❌ Need at least 2 stocks")
+        return
+
+    pairs = [(tickers[i], tickers[j]) for i in range(len(tickers)) for j in range(i+1, len(tickers))]
+    total_pairs = len(pairs)
+    print(f"\n🔍 Scanning {total_pairs:,} pairs...")
+
+    analyzer = PairAnalyzer()
+    results = []
+    counts = {
+        'Sector': 0, 'Length': 0, 'Correlation': 0, 'RollCorr': 0,
+        'Cointegration': 0, 'Beta': 0, 'ADF': 0, 'Volatility': 0,
+        'Liquidity': 0, 'NetScore': 0, 'Passed': 0
+    }
+
+    for i, (t1, t2) in enumerate(pairs):
+        if (i+1) % 1000 == 0:
+            print(f"    Processing pair {i+1}/{total_pairs}...")
+        result, stage = analyzer.analyze_pair(t1, t2, close_prices, volume_data)
+        if result is not None:
+            results.append(result)
+            counts['Passed'] += 1
+        else:
+            if stage in counts:
+                counts[stage] += 1
+
+    # Print debug report
+    print("\n" + "="*60)
+    print("📊 FILTER-WISE PAIR COUNT REPORT:")
+    print("="*60)
+    print(f"🔄 Total pairs tested              : {total_pairs:,}")
+    print(f"❌ Failed at Sector                : {counts['Sector']:,}")
+    print(f"❌ Failed at Length/Data           : {counts['Length']:,}")
+    print(f"❌ Failed at Correlation (≥{CORRELATION_THRESHOLD})   : {counts['Correlation']:,}")
+    print(f"❌ Failed at Rolling Corr (≥0.50)  : {counts['RollCorr']:,}")
+    print(f"❌ Failed at Cointegration (p≤{COINTEGRATION_THRESHOLD}): {counts['Cointegration']:,}")
+    print(f"❌ Failed at Beta (0.5-1.5)        : {counts['Beta']:,}")
+    print(f"❌ Failed at ADF (p≤0.10)          : {counts['ADF']:,}")
+    print(f"❌ Failed at Volatility (≤0.60)    : {counts['Volatility']:,}")
+    print(f"❌ Failed at Liquidity (≥50k)      : {counts['Liquidity']:,}")
+    print(f"❌ Failed at Net Score (≥{MIN_NET_SCORE})   : {counts['NetScore']:,}")
+    print("-" * 60)
+    print(f"✅ QUALIFIED PAIRS                  : {counts['Passed']:,}")
+    print("="*60)
+
+    # Create DataFrame
+    df = pd.DataFrame(results)
+
+    if not df.empty:
+        df['MeanReversion_Prob'] = df.apply(get_mean_reversion_probability, axis=1)
+        df['MeanReversion_Rating'] = df.apply(get_mean_reversion_rating, axis=1)
+        df['Position_Size'] = df.apply(get_position_size, axis=1)
+        df['Trade_Quality'] = df.apply(get_trade_quality, axis=1)
+
+        df = df.sort_values(by=['Net_Score', 'Abs_Z'], ascending=[False, False])
+
+        final_columns = [
+            'Ticker1', 'Action1', 'Ticker2', 'Action2',
+            'Net_Score', 'Z_Score', 'Abs_Z', 'Entry_Status',
+            'Trade_Quality', 'MeanReversion_Rating', 'MeanReversion_Prob',
+            'Hurst_Score', 'CADF_Score', 'Correlation_Score',
+            'Hurst', 'CADF_Confidence', 'Correlation',
+            'Rolling_Correlation', 'Cointegration_PValue', 
+            'ADF_Statistic', 'ADF_PValue', 'Beta', 'Half_Life',
+            'Position_Size', 'Risk_Reward', 'Volatility',
+            'Spread', 'Rolling_Mean', 'Rolling_Std', 'Distance_Pct',
+            'ZScore_Percentile',
+            'Entry_Spread', 'Target_Spread', 'Stop_Spread',
+            'Expected_Move', 'Expected_Return_Pct',
+            'Avg_Volume_1', 'Avg_Volume_2',
+            'ZScore_Window', 'Min_Net_Score_Required', 'ZScore_Entry_Threshold'
         ]
-        
-        for field in critical_fields:
-            orig_val = orig.get(field)
-            new_val = new.get(field)
-            
-            if isinstance(orig_val, float) and isinstance(new_val, (float, int)):
-                if abs(orig_val - float(new_val)) > 0.0001:
-                    logger.error(f"Field mismatch: {field} = {orig_val} vs {new_val}")
-                    return False
-            else:
-                if orig_val != new_val:
-                    logger.error(f"Field mismatch: {field} = {orig_val} vs {new_val}")
-                    return False
-    
-    return True
+
+        df_entry = df[df['Entry_Status'] == '✅ ENTRY']
+        df_wait = df[df['Entry_Status'] == '⏳ WAIT']
+
+        output_dir = "output"
+        os.makedirs(output_dir, exist_ok=True)
+
+        df[final_columns].to_excel(f"{output_dir}/pair_signals_final.xlsx", index=False)
+        print(f"    ✓ pair_signals_final.xlsx ({len(df):,} pairs)")
+
+        if not df_entry.empty:
+            df_entry[final_columns].to_excel(f"{output_dir}/pair_signals_entry.xlsx", index=False)
+            print(f"    ✓ pair_signals_entry.xlsx ({len(df_entry):,} ENTRY pairs)")
+            send_telegram_alert(df_entry, alert_type="ENTRY")
+
+        if not df_wait.empty:
+            df_wait[final_columns].to_excel(f"{output_dir}/pair_signals_wait.xlsx", index=False)
+            print(f"    ✓ pair_signals_wait.xlsx ({len(df_wait):,} WAIT pairs)")
+            df_wait_top10 = df_wait.nlargest(10, ['Net_Score', 'Abs_Z'])
+            send_telegram_alert(df_wait_top10, alert_type="WAIT")
+
+        df_top10 = df_entry.nlargest(10, ['Net_Score', 'Abs_Z']) if not df_entry.empty else df.nlargest(10, ['Net_Score', 'Abs_Z'])
+        df_top10[final_columns].to_excel(f"{output_dir}/pair_signals_top10.xlsx", index=False)
+        print(f"    ✓ pair_signals_top10.xlsx ({len(df_top10)} best opportunities)")
+
+        # Create ZIP
+        with zipfile.ZipFile("pair_signals.zip", 'w', zipfile.ZIP_DEFLATED) as z:
+            for f in os.listdir(output_dir):
+                if f.endswith('.xlsx'):
+                    z.write(os.path.join(output_dir, f), f)
+        print(f"    ✅ pair_signals.zip created")
+
+    else:
+        print("    ⚠️ No pairs found")
+
+    print("\n" + "=" * 80)
+    print("✅ SCAN COMPLETE!")
+    print(f"    Pairs tested: {total_pairs:,}")
+    print(f"    Qualified pairs: {len(results):,}")
+    if not df.empty:
+        print(f"    ENTRY PAIRS: {len(df[df['Entry_Status'] == '✅ ENTRY']):,}")
+        print(f"    WAIT PAIRS: {len(df[df['Entry_Status'] == '⏳ WAIT']):,}")
+    print("=" * 80)
+
+if __name__ == "__main__":
+    main()
