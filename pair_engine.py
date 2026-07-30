@@ -173,6 +173,62 @@ def calculate_half_life(spread: pd.Series) -> float:
     except:
         return float('inf')
 
+# ==================== F&O STOCKS FETCH ====================
+def get_fno_stocks_from_nse():
+    """Fetch F&O stocks from NSE website"""
+    import requests
+    import zipfile
+    import io
+    from datetime import datetime, timedelta
+    
+    headers = {"User-Agent": "Mozilla/5.0"}
+    for days_back in range(0, 10):
+        date = datetime.now() - timedelta(days=days_back)
+        date_str = date.strftime("%Y%m%d")
+        urls = [
+            f"https://nsearchives.nseindia.com/content/fo/BhavCopy_NSE_FO_0_0_0_{date_str}_F_0000.csv.zip",
+            f"https://nsearchives.nseindia.com/content/fo/BhavCopy_NSE_FO_0_0_0_{date_str}.csv.zip",
+        ]
+        for url in urls:
+            try:
+                response = requests.get(url, headers=headers, timeout=30)
+                if response.status_code == 200:
+                    with zipfile.ZipFile(io.BytesIO(response.content)) as z:
+                        csv_file = z.namelist()[0]
+                        with z.open(csv_file) as f:
+                            df = pd.read_csv(f)
+                    symbol_col = None
+                    for col in df.columns:
+                        if 'symb' in col.lower():
+                            symbol_col = col
+                            break
+                    if symbol_col is None:
+                        symbol_col = df.columns[0]
+                    stocks = df[symbol_col].unique().tolist()
+                    if 'FinInstrmTp' in df.columns:
+                        eq_stocks = df[df['FinInstrmTp'] == 'EQ'][symbol_col].unique().tolist()
+                        if eq_stocks:
+                            stocks = eq_stocks
+                    stocks_with_ns = []
+                    for s in stocks:
+                        if pd.isna(s):
+                            continue
+                        s_str = str(s).strip()
+                        if s_str and not s_str.isdigit() and not s_str.startswith(' '):
+                            stocks_with_ns.append(s_str + ".NS")
+                    if len(stocks_with_ns) > 10:
+                        return stocks_with_ns
+            except:
+                continue
+    return []
+
+def get_ticker_universe():
+    """Returns the same ticker universe used by scanner.py"""
+    fno_stocks = get_fno_stocks_from_nse()
+    if not fno_stocks or len(fno_stocks) < 50:
+        fno_stocks = STATIC_FNO_STOCKS
+    return [s for s in fno_stocks if s not in BAD_TICKERS]
+
 # ==================== FIXED: LRU CACHE WITH DATE-AWARE KEYS ====================
 class LRUCache:
     """Fixed LRU cache with automatic eviction and date-aware keys"""
@@ -561,6 +617,122 @@ STATIC_FNO_STOCKS = [
 BAD_TICKERS = ['LTIM.NS', 'GMRINFRA.NS', 'JSPL.NS', 'WHIRLPOOL.NS', 
                'GALAXYSURF.NS', 'BAYERCROP.NS', 'CSBBANK.NS', 'BANKNIFTY.NS',
                'NIFTYNXT50.NS', 'NIFTY.NS', 'FINNIFTY.NS', 'MIDCPNIFTY.NS']
+
+# ==================== QUALITY METRICS ====================
+def get_mean_reversion_probability(row):
+    try:
+        corr = abs(row.get('Correlation', 0.7))
+        coint_p = row.get('Cointegration_PValue', 0.05)
+        hurst = row.get('Hurst', 0.5)
+        half_life = row.get('Half_Life', 60)
+        adf_p = row.get('ADF_PValue', 0.05)
+        z_score = abs(row.get('Z_Score', 0))
+
+        hurst_score = get_hurst_score(hurst)
+        cadf_score = get_cadf_score(row.get('CADF_Confidence', 0))
+        corr_score = get_correlation_score(corr)
+        net_score = hurst_score + cadf_score + corr_score
+
+        z_score_score = min(z_score / ZSCORE_ENTRY, 1.0)
+        coint_score = 1 - min(coint_p / 0.05, 1.0)
+
+        if half_life <= 30:
+            hl_score = 1.0
+        elif half_life <= 60:
+            hl_score = 0.7
+        elif half_life <= 90:
+            hl_score = 0.4
+        else:
+            hl_score = 0.1
+
+        total_score = (0.30 * net_score / 6 + 0.25 * coint_score + 
+                       0.20 * hl_score + 0.15 * z_score_score + 
+                       0.10 * (1 - min(adf_p / 0.05, 1.0)))
+
+        return min(round(total_score * 100, 2), 100.0)
+    except:
+        return 50.0
+
+def get_mean_reversion_rating(row):
+    half_life = row.get('Half_Life', 60)
+    hurst = row.get('Hurst', 0.5)
+    corr = abs(row.get('Correlation', 0.7))
+    net_score = row.get('Net_Score', 0)
+
+    score = 0
+    if hurst < 0.5:
+        score += 4
+    else:
+        score += 1
+    cadf_conf = row.get('CADF_Confidence', 0)
+    if cadf_conf >= 99:
+        score += 4
+    elif cadf_conf >= 95:
+        score += 3
+    elif cadf_conf >= 90:
+        score += 2
+    else:
+        score += 1
+    if corr >= 0.80:
+        score += 4
+    elif corr >= 0.70:
+        score += 3
+    else:
+        score += 1
+    if net_score >= 5:
+        score += 4
+    elif net_score >= 4:
+        score += 3
+    elif net_score >= 3:
+        score += 2
+    else:
+        score += 1
+
+    if score >= 14:
+        return "Excellent"
+    elif score >= 11:
+        return "Good"
+    elif score >= 8:
+        return "Average"
+    return "Poor"
+
+def get_trade_quality(row):
+    net_score = row.get('Net_Score', 0)
+    mr_prob = row.get('MeanReversion_Prob', 50)
+    z_score = abs(row.get('Z_Score', 0))
+
+    if net_score >= 5:
+        net_quality = 100
+    elif net_score >= 4:
+        net_quality = 80
+    elif net_score >= 3:
+        net_quality = 60
+    else:
+        net_quality = 30
+
+    z_quality = min(z_score / ZSCORE_ENTRY, 1.0) * 100
+    combined = (0.5 * net_quality + 0.3 * mr_prob + 0.2 * z_quality)
+
+    if combined >= 85:
+        return "A+"
+    elif combined >= 75:
+        return "A"
+    elif combined >= 65:
+        return "B+"
+    elif combined >= 55:
+        return "B"
+    return "C"
+
+def get_position_size(row):
+    vol_score = 1 - min(row['Volatility'] / 0.4, 1)
+    liq_score = min(row['Avg_Volume_1'] / 10000000, 1)
+    beta_score = 1 - min(abs(row['Beta'] - 1) / 0.2, 1)
+    total_score = (0.4 * vol_score + 0.4 * liq_score + 0.2 * beta_score)
+    if total_score >= 0.7:
+        return "Large"
+    elif total_score >= 0.4:
+        return "Medium"
+    return "Small"
 
 # ==================== VALIDATION FUNCTIONS ====================
 def validate_against_scanner(original_results: list, new_results: list) -> bool:
