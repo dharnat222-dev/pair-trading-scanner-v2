@@ -651,4 +651,61 @@ def get_mean_reversion_rating(row):
         score += 4
     elif cadf_conf >= 95:
         score += 3
-    elif cadf_conf >= 
+    elif cadf_conf >= 90:
+        score += 2
+    else:
+        score += 1
+    if corr >= 0.80:
+        score += 4
+    elif corr >= 0.70:
+        score += 3
+    else:
+        score += 1
+    if net_score >= 5:
+        score += 4
+    elif net_score >= 4:
+        score += 3
+    elif net_score >= 3:
+        score += 2
+    else:
+        score += 1
+
+    if score >= 14:
+        return "Excellent"
+    elif score >= 11:
+        return "Good"
+    elif score >= 8:
+        return "Average"
+    return "Poor"
+
+def get_trade_quality(row):
+    net_score = row.get('Net_Score', 0)
+    mr_prob = row.get('MeanReversion_Prob', 50)
+    z_score = abs(row.get('Z_Score', 0))
+
+    if net_score >= 5:
+        net_quality = 100
+    elif net_score >= 4:
+        net_quality = 80
+    elif net_score >= 3:
+        net_quality = 60
+    else:
+        net_quality = 30
+
+    z_quality = min(z_score / ZSCORE_ENTRY, 1.0) * 100
+    combined = (0.5 * net_quality + 0.3 * mr_prob + 0.2 * z_quality)
+
+    if combined >= 85:
+        return "A+"
+    elif combined >= 75:
+        return "A"
+    elif combined >= 65:
+        return "B+"
+    elif combined >= 55:
+        return "B"
+    return "C"
+
+def get_position_size(row):
+    vol_score = 1 - min(row['Volatility'] / 0.4, 1)
+    liq_score = min(row['Avg_Volume_1'] / 10000000, 1)
+    beta_score = 1 - min(abs(row['Beta'] - 1) / 0.2, 
