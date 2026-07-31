@@ -1,12 +1,12 @@
 """
-Trade Log Analyzer - V17.2
+Trade Log Analyzer - V17.2 (DEBUG VERSION)
 ===============================================================================
-Analyzes trade_log.xlsx to find:
-- Exit Reason performance
+- Exit Reason performance with STOP_LOSS debug
 - Sector performance
-- Z-Score range performance
+- Z-Score range performance (3.0-3.2, 3.2-3.5, 3.5+)
 - Best/Worst pairs
-- Optimization insights
+- Holding days analysis
+- Recommendations
 """
 
 import pandas as pd
@@ -29,7 +29,7 @@ def load_trade_log(filepath="output/trade_log.xlsx"):
     print(f"✅ Loaded {len(df)} trades")
     return df
 
-# ==================== ANALYSIS FUNCTIONS ====================
+# ==================== EXIT REASON ANALYSIS (WITH DEBUG) ====================
 def analyze_exit_reasons(df):
     print("\n" + "=" * 60)
     print("📊 EXIT REASON ANALYSIS")
@@ -43,29 +43,52 @@ def analyze_exit_reasons(df):
     
     print(exit_stats.to_string())
     
-    # Best exit reason - FIXED
-    if not exit_stats.empty:
-        best_exit = exit_stats['Avg_PnL'].idxmax()
-        best = exit_stats.loc[best_exit]
-        print(f"\n🏆 Best Exit Reason: {best_exit} (Avg PnL: {best['Avg_PnL']:.2f}%)")
+    # ===== STOP_LOSS DEBUG =====
+    stop_loss = df[df['exit_reason'] == 'STOP_LOSS']
+    if not stop_loss.empty:
+        print("\n" + "=" * 60)
+        print("🔍 STOP_LOSS DEBUG")
+        print("=" * 60)
+        print(f"Total STOP_LOSS Trades: {len(stop_loss)}")
+        print(f"  Avg PnL: {stop_loss['pnl'].mean():.2f}%")
+        print(f"  Min PnL: {stop_loss['pnl'].min():.2f}%")
+        print(f"  Max PnL: {stop_loss['pnl'].max():.2f}%")
+        print(f"  % Positive: {len(stop_loss[stop_loss['pnl'] > 0]) / len(stop_loss) * 100:.1f}%")
+        print(f"\n  Avg Entry Z: {stop_loss['entry_z'].mean():.2f}")
+        print(f"  Avg Exit Z: {stop_loss['exit_z'].mean():.2f}")
+        print(f"  Avg Holding Days: {stop_loss['holding_days'].mean():.1f}")
         
-        # Worst exit reason - FIXED
-        worst_exit = exit_stats['Avg_PnL'].idxmin()
-        worst = exit_stats.loc[worst_exit]
-        print(f"⚠️ Worst Exit Reason: {worst_exit} (Avg PnL: {worst['Avg_PnL']:.2f}%)")
+        print("\n📋 First 10 STOP_LOSS Trades:")
+        cols = ['entry_z', 'exit_z', 'pnl', 'holding_days']
+        print(stop_loss[cols].head(10).to_string(index=False))
+    
+    # ===== Z_TO_ZERO =====
+    z_to_zero = df[df['exit_reason'] == 'Z_TO_ZERO']
+    if not z_to_zero.empty:
+        print(f"\n📊 Z_TO_ZERO Trades: {len(z_to_zero)}")
+        print(f"  Avg PnL: {z_to_zero['pnl'].mean():.2f}%")
+        print(f"  Avg Entry Z: {z_to_zero['entry_z'].mean():.2f}")
+        print(f"  Avg Exit Z: {z_to_zero['exit_z'].mean():.2f}")
+    
+    # ===== MAX_HOLDING =====
+    max_holding = df[df['exit_reason'] == 'MAX_HOLDING']
+    if not max_holding.empty:
+        print(f"\n📊 MAX_HOLDING Trades: {len(max_holding)}")
+        print(f"  Avg PnL: {max_holding['pnl'].mean():.2f}%")
+        print(f"  Avg Entry Z: {max_holding['entry_z'].mean():.2f}")
+        print(f"  Avg Exit Z: {max_holding['exit_z'].mean():.2f}")
     
     return exit_stats
 
+# ==================== SECTOR PERFORMANCE ====================
 def analyze_sector_performance(df):
     print("\n" + "=" * 60)
     print("📊 SECTOR PERFORMANCE")
     print("=" * 60)
     
-    # Get sector for each ticker1
     df['sector1'] = df['ticker1'].apply(lambda x: get_sector(x + ".NS"))
     df['sector2'] = df['ticker2'].apply(lambda x: get_sector(x + ".NS"))
     
-    # Filter out None sectors
     df_sector = df[(df['sector1'].notna()) & (df['sector2'].notna())]
     
     if df_sector.empty:
@@ -82,24 +105,24 @@ def analyze_sector_performance(df):
     
     return sector_stats
 
+# ==================== Z-SCORE RANGES (DETAILED) ====================
 def analyze_zscore_ranges(df):
     print("\n" + "=" * 60)
-    print("📊 Z-SCORE RANGE PERFORMANCE")
+    print("📊 Z-SCORE RANGE PERFORMANCE (DETAILED)")
     print("=" * 60)
     
-    # Create Z-score ranges
     def get_z_range(z):
         abs_z = abs(z)
-        if abs_z < 2.0:
-            return "1.0-2.0"
-        elif abs_z < 2.2:
-            return "2.0-2.2"
-        elif abs_z < 2.5:
-            return "2.2-2.5"
-        elif abs_z < 3.0:
-            return "2.5-3.0"
+        if abs_z < 3.0:
+            return "2.0-3.0"
+        elif abs_z < 3.2:
+            return "3.0-3.2"
+        elif abs_z < 3.5:
+            return "3.2-3.5"
+        elif abs_z < 4.0:
+            return "3.5-4.0"
         else:
-            return "3.0+"
+            return "4.0+"
     
     df['z_range'] = df['entry_z'].apply(get_z_range)
     
@@ -111,7 +134,6 @@ def analyze_zscore_ranges(df):
     
     print(z_stats.to_string())
     
-    # Best range - FIXED
     if not z_stats.empty:
         best_z = z_stats['Avg_PnL'].idxmax()
         best = z_stats.loc[best_z]
@@ -119,6 +141,7 @@ def analyze_zscore_ranges(df):
     
     return z_stats
 
+# ==================== TOP/BOTTOM PAIRS ====================
 def analyze_top_pairs(df):
     print("\n" + "=" * 60)
     print("📊 TOP 10 & BOTTOM 10 PAIRS")
@@ -138,12 +161,12 @@ def analyze_top_pairs(df):
     
     return pair_stats
 
+# ==================== HOLDING DAYS ====================
 def analyze_holding_days(df):
     print("\n" + "=" * 60)
     print("📊 HOLDING DAYS ANALYSIS")
     print("=" * 60)
     
-    # Create holding day ranges
     def get_holding_range(days):
         if days <= 2:
             return "0-2"
@@ -167,6 +190,7 @@ def analyze_holding_days(df):
     
     return holding_stats
 
+# ==================== WIN/LOSS PATTERNS ====================
 def analyze_win_loss_patterns(df):
     print("\n" + "=" * 60)
     print("📊 WIN/LOSS PATTERNS")
@@ -174,7 +198,6 @@ def analyze_win_loss_patterns(df):
     
     df['result'] = df['pnl'].apply(lambda x: 'WIN' if x > 0 else ('LOSS' if x < 0 else 'BREAK-EVEN'))
     
-    # Average entry/exit Z for wins vs losses
     win_loss_stats = df.groupby('result').agg({
         'pnl': ['count', 'mean'],
         'entry_z': 'mean',
@@ -187,12 +210,12 @@ def analyze_win_loss_patterns(df):
     
     return win_loss_stats
 
+# ==================== RECOMMENDATIONS ====================
 def generate_recommendations(df, exit_stats, z_stats):
     print("\n" + "=" * 60)
     print("💡 RECOMMENDATIONS")
     print("=" * 60)
     
-    # Find worst exit reason
     if exit_stats is not None and not exit_stats.empty:
         worst_exit = exit_stats['Avg_PnL'].idxmin()
         worst = exit_stats.loc[worst_exit]
@@ -200,24 +223,27 @@ def generate_recommendations(df, exit_stats, z_stats):
         if worst_exit == "MAX_HOLDING":
             print("   → Consider reducing MAX_HOLDING_DAYS from 10 to 7 or 5")
         elif worst_exit == "STOP_LOSS":
-            print("   → Consider widening Stop Loss to 2.5 or 3.0 standard deviations")
+            print("   → Consider widening Stop Loss to 3.0 standard deviations")
         elif worst_exit == "Z_TO_ZERO":
             print("   → Z_TO_ZERO is working well, keep it")
     
-    # Find best Z-score range
     if z_stats is not None and not z_stats.empty:
         best_z = z_stats['Avg_PnL'].idxmax()
         best = z_stats.loc[best_z]
         print(f"2. 🏆 Best Z-Score Range: '{best_z}' (Avg PnL: {best['Avg_PnL']:.2f}%)")
-        if best_z == "2.5-3.0" or best_z == "3.0+":
-            print("   → Consider increasing ZSCORE_ENTRY from 2.0 to 2.2 or 2.5")
-        elif best_z == "2.0-2.2":
-            print("   → Current Z-Score 2.0 is good, keep it")
+        if best_z == "4.0+":
+            print("   → Consider increasing ZSCORE_ENTRY to 4.0")
+        elif best_z == "3.5-4.0":
+            print("   → Consider ZSCORE_ENTRY = 3.5")
+        elif best_z == "3.0-3.2":
+            print("   → Current Z=3.0 is good, keep it")
+        elif best_z == "2.0-3.0":
+            print("   → Consider lowering ZSCORE_ENTRY to 2.5")
 
 # ==================== MAIN ====================
 def main():
     print("=" * 80)
-    print("🔍 PAIR TRADING TRADE LOG ANALYZER")
+    print("🔍 PAIR TRADING TRADE LOG ANALYZER (DEBUG VERSION)")
     print("=" * 80)
     
     df = load_trade_log()
