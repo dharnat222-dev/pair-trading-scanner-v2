@@ -62,3 +62,17 @@ jobs:
             output/backtest_*.log
           if-no-files-found: warn
           retention-days: 7
+
+      # ========== 🔥 NEW: Run Trade Analysis ==========
+      - name: Run Trade Analysis
+        run: python analyze_trades.py
+
+      - name: Upload Analysis Reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: analysis-reports
+          path: |
+            output/analysis_*.xlsx
+            output/analysis_*.txt
+          if-no-files-found: warn
+          retention-days: 7
