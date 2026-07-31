@@ -1,7 +1,7 @@
 """
 Professional Pair Trading Backtester V17.2 - WALK-FORWARD BACKTEST
 ===============================================================================
-- Uses EXACT SAME filters as scanner.py (except Liquidity & Volatility for speed)
+- Uses EXACT SAME filters as scanner.py (including Liquidity & Volatility)
 - True historical walk-forward (no future data leakage)
 - Tracks entries, exits, and performance metrics
 - Generates comprehensive Excel reports
@@ -176,6 +176,8 @@ ROLLING_WINDOW = 30
 ADF_THRESHOLD = 0.10
 BETA_MIN = 0.50
 BETA_MAX = 1.50
+VOLATILITY_THRESHOLD = 0.60
+LIQUIDITY_THRESHOLD = 50000
 CORRELATION_DAYS = 120
 BACKTEST_YEARS = 2
 MAX_HOLDING_DAYS = 10
@@ -185,6 +187,7 @@ DEBUG_MODE = True
 def fetch_historical_data(tickers, start_date, end_date):
     print(f"📥 Downloading data from {start_date} to {end_date}...")
     close_data = {}
+    volume_data = {}
     total = len(tickers)
     for i, ticker in enumerate(tickers, 1):
         try:
@@ -193,15 +196,18 @@ def fetch_historical_data(tickers, start_date, end_date):
             if not hist.empty and len(hist) > 50:
                 clean = ticker.replace('.NS', '')
                 close_data[clean] = hist['Close']
+                volume_data[clean] = hist['Volume']
             if i % 20 == 0:
                 print(f"    Downloaded {i}/{total} stocks ({len(close_data)} successful)")
         except:
             continue
     print(f"    ✅ Loaded {len(close_data)} stocks")
-    return pd.DataFrame(close_data).dropna()
+    close_df = pd.DataFrame(close_data).dropna()
+    volume_df = pd.DataFrame(volume_data).dropna()
+    return close_df, volume_df
 
-# ==================== PAIR ANALYSIS ON DATE ====================
-def analyze_pair_on_date(ticker1, ticker2, close_df, date_idx):
+# ==================== PAIR ANALYSIS ON DATE (EXACTLY LIKE SCANNER) ====================
+def analyze_pair_on_date(ticker1, ticker2, close_df, volume_df, date_idx):
     # Sector filter
     sector1 = get_sector(ticker1 + ".NS")
     sector2 = get_sector(ticker2 + ".NS")
@@ -222,7 +228,7 @@ def analyze_pair_on_date(ticker1, ticker2, close_df, date_idx):
     # Correlation
     ret1_last = ret1.tail(CORRELATION_DAYS)
     ret2_last = ret2.tail(CORRELATION_DAYS)
-    if len(ret1_last) < 30:
+    if len(ret1_last) < 30 or len(ret2_last) < 30:
         return None, "Length"
     corr = ret1_last.corr(ret2_last)
     if pd.isna(corr) or abs(corr) < CORRELATION_THRESHOLD:
@@ -230,7 +236,10 @@ def analyze_pair_on_date(ticker1, ticker2, close_df, date_idx):
 
     # Rolling Correlation
     rolling_corr = ret1_last.rolling(window=ROLLING_WINDOW).corr(ret2_last)
-    if len(rolling_corr) == 0 or pd.isna(rolling_corr.iloc[-1]) or abs(rolling_corr.iloc[-1]) < 0.5:
+    if len(rolling_corr) == 0:
+        return None, "RollCorr"
+    rolling_corr_last = rolling_corr.iloc[-1]
+    if pd.isna(rolling_corr_last) or abs(rolling_corr_last) < 0.5:
         return None, "RollCorr"
 
     # Cointegration
@@ -264,6 +273,20 @@ def analyze_pair_on_date(ticker1, ticker2, close_df, date_idx):
         cadf_confidence = 0
     if adf_pvalue > ADF_THRESHOLD:
         return None, "ADF"
+
+    # Volatility
+    annualized_vol = ret1.std() * np.sqrt(252)
+    if annualized_vol > VOLATILITY_THRESHOLD:
+        return None, "Volatility"
+
+    # Liquidity
+    try:
+        vol1 = volume_df[ticker1].iloc[:date_idx+1].tail(20).mean()
+        vol2 = volume_df[ticker2].iloc[:date_idx+1].tail(20).mean()
+        if vol1 < LIQUIDITY_THRESHOLD or vol2 < LIQUIDITY_THRESHOLD:
+            return None, "Liquidity"
+    except:
+        return None, "Liquidity"
 
     # Z-Score
     if len(spread) < ROLLING_WINDOW:
@@ -312,6 +335,8 @@ def run_backtest():
     print(f"   • Cointegration p ≤ {COINTEGRATION_THRESHOLD}")
     print(f"   • Beta ({BETA_MIN}-{BETA_MAX})")
     print(f"   • ADF p ≤ {ADF_THRESHOLD}")
+    print(f"   • Volatility ≤ {VOLATILITY_THRESHOLD}")
+    print(f"   • Liquidity ≥ {LIQUIDITY_THRESHOLD}")
     print(f"   • Net Score ≥ {MIN_NET_SCORE}")
     print(f"   • Z-Score ≥ ±{ZSCORE_ENTRY} for entry")
     print(f"   • Max Holding: {MAX_HOLDING_DAYS} days")
@@ -320,7 +345,7 @@ def run_backtest():
     end_date = datetime.now()
     start_date = end_date - timedelta(days=365*BACKTEST_YEARS)
 
-    close_df = fetch_historical_data(TICKERS, start_date.strftime("%Y-%m-%d"), end_date.strftime("%Y-%m-%d"))
+    close_df, volume_df = fetch_historical_data(TICKERS, start_date.strftime("%Y-%m-%d"), end_date.strftime("%Y-%m-%d"))
     if close_df.empty:
         print("❌ No data available")
         return
@@ -335,8 +360,8 @@ def run_backtest():
     # Counters
     counts = {
         'Sector': 0, 'Length': 0, 'Correlation': 0, 'RollCorr': 0,
-        'Cointegration': 0, 'Beta': 0, 'ADF': 0, 'NetScore': 0,
-        'Passed': 0, 'Total': 0
+        'Cointegration': 0, 'Beta': 0, 'ADF': 0, 'Volatility': 0,
+        'Liquidity': 0, 'NetScore': 0, 'Passed': 0, 'Total': 0
     }
 
     # Find qualifying pairs on latest date first (for efficiency)
@@ -346,7 +371,7 @@ def run_backtest():
     for i, (t1, t2) in enumerate(pairs):
         if (i+1) % 1000 == 0:
             print(f"    Pre-filtered {i+1}/{total_pairs} pairs")
-        result, stage = analyze_pair_on_date(t1, t2, close_df, sample_date)
+        result, stage = analyze_pair_on_date(t1, t2, close_df, volume_df, sample_date)
         if stage != 'Pass':
             if stage in counts:
                 counts[stage] += 1
@@ -368,6 +393,8 @@ def run_backtest():
         print(f"❌ Failed at Cointegration (p≤{COINTEGRATION_THRESHOLD}): {counts['Cointegration']:,}")
         print(f"❌ Failed at Beta (0.5-1.5)        : {counts['Beta']:,}")
         print(f"❌ Failed at ADF (p≤0.10)          : {counts['ADF']:,}")
+        print(f"❌ Failed at Volatility (≤0.60)    : {counts['Volatility']:,}")
+        print(f"❌ Failed at Liquidity (≥50k)      : {counts['Liquidity']:,}")
         print(f"❌ Failed at Net Score (≥{MIN_NET_SCORE})   : {counts['NetScore']:,}")
         print("-" * 60)
         print(f"✅ QUALIFIED PAIRS                  : {counts['Passed']:,}")
