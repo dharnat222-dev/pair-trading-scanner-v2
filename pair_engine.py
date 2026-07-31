@@ -1,12 +1,10 @@
 """
-pair_engine.py - Fixed Production Engine with WAIT BUY/SELL
+pair_engine.py - Production Engine with Stability Fixes
 ===============================================================================
-Fixes applied:
-1. Cache keys now include date index (NO LOOK-AHEAD)
-2. Z-Score percentile uses only data available at current date
-3. Beta recalculated when new data appears
-4. Proper LRU cache eviction
-5. WAIT pairs show BUY/SELL direction (not NO TRADE)
+- Cache keys include date index (NO LOOK-AHEAD)
+- Z-Score percentile uses only data available at current date
+- Beta calculation is NaN/Inf safe
+- SVD convergence errors handled gracefully
 """
 
 import logging
@@ -16,14 +14,12 @@ from statsmodels.tsa.stattools import coint, adfuller
 import statsmodels.api as sm
 from functools import lru_cache
 from typing import Optional, Tuple, Dict, Any, Union
-from dataclasses import dataclass, field
-from enum import Enum
-import hashlib
 from collections import OrderedDict
+import hashlib
 import warnings
 warnings.filterwarnings('ignore')
 
-# ==================== LOGGING SETUP ====================
+# ==================== LOGGING ====================
 logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s | %(levelname)s | %(name)s | %(message)s',
@@ -31,7 +27,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# ==================== CONFIGURATION CONSTANTS ====================
+# ==================== CONFIGURATION ====================
 CORRELATION_THRESHOLD = 0.55
 COINTEGRATION_THRESHOLD = 0.15
 ZSCORE_ENTRY = 2.0
@@ -55,7 +51,7 @@ except ImportError:
         return None
     logger.warning("sector_map.py not found. Sector filter disabled.")
 
-# ==================== SCORING FUNCTIONS (UNCHANGED) ====================
+# ==================== SCORING FUNCTIONS ====================
 def get_hurst_score(hurst: float) -> Union[int, float]:
     if hurst < 0.60:
         return 1
@@ -99,22 +95,16 @@ def get_cadf_confidence(adf_stat: float, critical_values: dict) -> int:
         return 90
     return 0
 
-# ==================== FIXED: get_signal() - ALWAYS RETURNS BUY/SELL FOR WAIT ====================
 def get_signal(zscore: float) -> Tuple[str, str]:
-    """
-    Always return direction based on Z-Score sign.
-    For WAIT pairs, this shows BUY/SELL direction even when |Z| < 2.0.
-    """
     if zscore > 0:
         return 'SELL', 'BUY'
     elif zscore < 0:
         return 'BUY', 'SELL'
     return 'NO TRADE', 'NO TRADE'
 
-# ==================== STATISTICAL FUNCTIONS (UNCHANGED) ====================
+# ==================== STATISTICAL FUNCTIONS ====================
 @lru_cache(maxsize=CACHE_MAX_SIZE)
 def _calculate_hurst_cached(series_tuple: tuple, min_window: int = 10, max_window: Optional[int] = None) -> float:
-    """Cached Hurst exponent calculation"""
     series = pd.Series(series_tuple)
     try:
         if len(series) < 50:
@@ -123,12 +113,10 @@ def _calculate_hurst_cached(series_tuple: tuple, min_window: int = 10, max_windo
             max_window = len(series) // 4
         if max_window < min_window + 2:
             max_window = min(len(series)//2, 30)
-
         windows = np.unique(np.logspace(np.log10(min_window), np.log10(max_window),
                                         num=15, dtype=int))
         windows = windows[windows >= min_window]
         flucts = []
-
         for w in windows:
             if w < 2 or len(series) < 2*w:
                 continue
@@ -146,7 +134,6 @@ def _calculate_hurst_cached(series_tuple: tuple, min_window: int = 10, max_windo
                 rms += np.std(seg - trend)
             rms /= n_seg
             flucts.append(rms)
-
         if len(flucts) < 3:
             return 0.5
         log_w = np.log(windows[:len(flucts)])
@@ -166,7 +153,6 @@ def calculate_half_life(spread: pd.Series) -> float:
         min_len = min(len(spread_lag), len(spread_diff))
         if min_len < 10:
             return float('inf')
-
         spread_lag = spread_lag.iloc[-min_len:]
         spread_diff = spread_diff.iloc[-min_len:]
         X = sm.add_constant(spread_lag)
@@ -180,12 +166,10 @@ def calculate_half_life(spread: pd.Series) -> float:
 
 # ==================== F&O STOCKS FETCH ====================
 def get_fno_stocks_from_nse():
-    """Fetch F&O stocks from NSE website"""
     import requests
     import zipfile
     import io
     from datetime import datetime, timedelta
-    
     headers = {"User-Agent": "Mozilla/5.0"}
     for days_back in range(0, 10):
         date = datetime.now() - timedelta(days=days_back)
@@ -228,16 +212,13 @@ def get_fno_stocks_from_nse():
     return []
 
 def get_ticker_universe():
-    """Returns the same ticker universe used by scanner.py"""
     fno_stocks = get_fno_stocks_from_nse()
     if not fno_stocks or len(fno_stocks) < 50:
         fno_stocks = STATIC_FNO_STOCKS
     return [s for s in fno_stocks if s not in BAD_TICKERS]
 
-# ==================== FIXED: LRU CACHE WITH DATE-AWARE KEYS ====================
+# ==================== LRU CACHE ====================
 class LRUCache:
-    """Fixed LRU cache with automatic eviction and date-aware keys"""
-
     def __init__(self, max_size: int = CACHE_MAX_SIZE):
         self.max_size = max_size
         self._cache: OrderedDict = OrderedDict()
@@ -247,16 +228,13 @@ class LRUCache:
 
     @staticmethod
     def _compute_version_hash() -> str:
-        """Compute hash of configuration to invalidate cache on config changes"""
         config_str = f"{CORRELATION_THRESHOLD}_{COINTEGRATION_THRESHOLD}_{ZSCORE_ENTRY}_{MIN_NET_SCORE}"
         return hashlib.md5(config_str.encode()).hexdigest()[:8]
 
     def _get_key(self, ticker1: str, ticker2: str, date_idx: int) -> str:
-        """FIXED: Cache key now includes date index to prevent look-ahead bias"""
         return f"{self._version_hash}_{ticker1}_{ticker2}_{date_idx}"
 
     def get(self, ticker1: str, ticker2: str, date_idx: int) -> Optional[Any]:
-        """Get cached value for a specific date"""
         key = self._get_key(ticker1, ticker2, date_idx)
         if key in self._cache:
             self.hits += 1
@@ -266,17 +244,13 @@ class LRUCache:
         return None
 
     def set(self, ticker1: str, ticker2: str, date_idx: int, value: Any) -> None:
-        """Set cached value for a specific date"""
         key = self._get_key(ticker1, ticker2, date_idx)
         self._cache[key] = value
         self._cache.move_to_end(key)
-
-        # LRU eviction
         if len(self._cache) > self.max_size:
             self._cache.popitem(last=False)
 
     def clear(self) -> None:
-        """Clear all caches"""
         self._cache.clear()
         self.hits = 0
         self.misses = 0
@@ -290,12 +264,8 @@ class LRUCache:
             'size': len(self._cache)
         }
 
-# ==================== FIXED: PAIR ANALYSIS ENGINE ====================
+# ==================== PAIR ANALYZER ====================
 class PairAnalyzer:
-    """
-    Fixed pair analysis engine with NO LOOK-AHEAD bias.
-    """
-
     def __init__(self):
         self._coint_cache = LRUCache()
         self._adf_cache = LRUCache()
@@ -309,27 +279,27 @@ class PairAnalyzer:
                 'Liquidity': 0, 'NetScore': 0, 'Passed': 0
             }
         }
-        # Pre-compute sectors
         self._build_sector_cache()
 
     def _build_sector_cache(self) -> None:
-        """Pre-compute sector for all tickers once"""
-        # This will be populated from the ticker universe
         pass
 
     def _get_sector(self, ticker: str) -> Optional[str]:
-        """Get sector with caching"""
         if ticker not in self._sector_cache:
             self._sector_cache[ticker] = get_sector(ticker)
         return self._sector_cache[ticker]
 
     def _get_coint(self, s1: pd.Series, s2: pd.Series, ticker1: str, ticker2: str, date_idx: int) -> float:
-        """FIXED: Cointegration with date-aware cache"""
         cached = self._coint_cache.get(ticker1, ticker2, date_idx)
         if cached is not None:
             return cached
+        # Clean data
+        df = pd.concat([s1, s2], axis=1).dropna()
+        if len(df) < 50:
+            self._coint_cache.set(ticker1, ticker2, date_idx, 1.0)
+            return 1.0
         try:
-            _, p_value, _ = coint(s1, s2)
+            _, p_value, _ = coint(df.iloc[:, 0], df.iloc[:, 1])
             result = p_value
         except:
             result = 1.0
@@ -337,56 +307,81 @@ class PairAnalyzer:
         return result
 
     def _get_adf(self, spread: pd.Series, ticker1: str, ticker2: str, date_idx: int) -> tuple:
-        """FIXED: ADF with date-aware cache"""
         cached = self._adf_cache.get(ticker1, ticker2, date_idx)
         if cached is not None:
             return cached
+        spread_clean = spread.replace([np.inf, -np.inf], np.nan).dropna()
+        if len(spread_clean) < 30:
+            result = (0, 0.10, {'1%': -3.43, '5%': -2.86, '10%': -2.57})
+            self._adf_cache.set(ticker1, ticker2, date_idx, result)
+            return result
         try:
-            adf_result = adfuller(spread.dropna(), autolag='AIC')
+            adf_result = adfuller(spread_clean, autolag='AIC')
             result = (adf_result[0], adf_result[1], adf_result[4])
         except:
             result = (0, 0.10, {'1%': -3.43, '5%': -2.86, '10%': -2.57})
         self._adf_cache.set(ticker1, ticker2, date_idx, result)
         return result
 
-    def _get_beta(self, s1: pd.Series, s2: pd.Series, ticker1: str, ticker2: str, date_idx: int) -> float:
-        """FIXED: Beta with date-aware cache"""
+    def _get_beta(self, s1: pd.Series, s2: pd.Series, ticker1: str, ticker2: str, date_idx: int) -> Optional[float]:
+        """FIXED: NaN/Inf safe Beta calculation"""
         cached = self._beta_cache.get(ticker1, ticker2, date_idx)
         if cached is not None:
             return cached
+        
+        # Clean data: remove NaN and Inf
+        df = pd.concat([s1, s2], axis=1)
+        df.columns = ['s1', 's2']
+        df = df.replace([np.inf, -np.inf], np.nan)
+        df = df.dropna()
+        
+        if len(df) < 30:
+            self._beta_cache.set(ticker1, ticker2, date_idx, None)
+            return None
+        
+        s1_clean = df['s1']
+        s2_clean = df['s2']
+        
+        # Check if series are constant (all values same)
+        if s1_clean.std() < 1e-10 or s2_clean.std() < 1e-10:
+            self._beta_cache.set(ticker1, ticker2, date_idx, None)
+            return None
+        
         try:
-            X = sm.add_constant(s1)
-            model = sm.OLS(s2, X).fit()
+            X = sm.add_constant(s1_clean)
+            model = sm.OLS(s2_clean, X).fit()
             beta = model.params.iloc[1] if len(model.params) > 1 else 1.0
-        except:
-            beta, _ = np.polyfit(s1.values, s2.values, 1)
+        except Exception:
+            try:
+                beta, _ = np.polyfit(s1_clean.values, s2_clean.values, 1)
+            except Exception:
+                self._beta_cache.set(ticker1, ticker2, date_idx, None)
+                return None
+        
         self._beta_cache.set(ticker1, ticker2, date_idx, beta)
         return beta
 
     def _get_hurst(self, spread: pd.Series, ticker1: str, ticker2: str, date_idx: int) -> float:
-        """FIXED: Hurst with date-aware cache"""
         cached = self._hurst_cache.get(ticker1, ticker2, date_idx)
         if cached is not None:
             return cached
-        hurst = calculate_hurst_exponent(spread)
+        spread_clean = spread.replace([np.inf, -np.inf], np.nan).dropna()
+        if len(spread_clean) < 50:
+            self._hurst_cache.set(ticker1, ticker2, date_idx, 0.5)
+            return 0.5
+        hurst = calculate_hurst_exponent(spread_clean)
         self._hurst_cache.set(ticker1, ticker2, date_idx, hurst)
         return hurst
 
     def analyze_pair(self, ticker1: str, ticker2: str, close_prices: pd.DataFrame, 
                      volume_data: pd.DataFrame, date_idx: Optional[int] = None) -> Tuple[Optional[dict], Optional[str]]:
-        """
-        Analyze a pair using identical scanner.py logic.
-        FIXED: NO LOOK-AHEAD bias. Uses only data up to date_idx.
-        Returns (result_dict, filter_stage) or (None, stage)
-        """
-        # Sector filter (pre-computed)
+        
         sector1 = self._get_sector(ticker1 + ".NS")
         sector2 = self._get_sector(ticker2 + ".NS")
         if sector1 is None or sector2 is None or sector1 != sector2:
             self._stats['filter_counts']['Sector'] += 1
             return None, "Sector"
 
-        # Get data up to current date (NO LOOK-AHEAD)
         if date_idx is not None:
             s1 = close_prices[ticker1].iloc[:date_idx+1]
             s2 = close_prices[ticker2].iloc[:date_idx+1]
@@ -398,7 +393,6 @@ class PairAnalyzer:
             vol1 = volume_data[ticker1]
             vol2 = volume_data[ticker2]
 
-        # Length check
         if len(s1) < MIN_DATA_POINTS or len(s2) < MIN_DATA_POINTS:
             self._stats['filter_counts']['Length'] += 1
             return None, 'Length'
@@ -409,7 +403,6 @@ class PairAnalyzer:
             self._stats['filter_counts']['Length'] += 1
             return None, 'Length'
 
-        # Correlation
         ret1_last = ret1.tail(CORRELATION_DAYS)
         ret2_last = ret2.tail(CORRELATION_DAYS)
         if len(ret1_last) < 30 or len(ret2_last) < 30:
@@ -421,7 +414,6 @@ class PairAnalyzer:
             self._stats['filter_counts']['Correlation'] += 1
             return None, 'Correlation'
 
-        # Rolling Correlation
         rolling_corr = ret1_last.rolling(window=ROLLING_WINDOW).corr(ret2_last)
         if len(rolling_corr) == 0:
             self._stats['filter_counts']['RollCorr'] += 1
@@ -431,19 +423,19 @@ class PairAnalyzer:
             self._stats['filter_counts']['RollCorr'] += 1
             return None, 'RollCorr'
 
-        # Cointegration (date-aware)
         coint_p = self._get_coint(s1, s2, ticker1, ticker2, date_idx or 0)
         if coint_p > COINTEGRATION_THRESHOLD:
             self._stats['filter_counts']['Cointegration'] += 1
             return None, 'Cointegration'
 
-        # Beta (date-aware)
         beta = self._get_beta(s1, s2, ticker1, ticker2, date_idx or 0)
+        if beta is None:
+            self._stats['filter_counts']['Beta'] += 1
+            return None, 'Beta'
         if beta < BETA_MIN or beta > BETA_MAX:
             self._stats['filter_counts']['Beta'] += 1
             return None, 'Beta'
 
-        # ADF / CADF (date-aware)
         spread = s1 - beta * s2
         adf_stat, adf_pvalue, critical_values = self._get_adf(spread, ticker1, ticker2, date_idx or 0)
         if adf_pvalue > ADF_THRESHOLD:
@@ -451,13 +443,11 @@ class PairAnalyzer:
             return None, 'ADF'
         cadf_confidence = get_cadf_confidence(adf_stat, critical_values)
 
-        # Volatility
         annualized_vol = ret1.std() * np.sqrt(252)
         if annualized_vol > VOLATILITY_THRESHOLD:
             self._stats['filter_counts']['Volatility'] += 1
             return None, 'Volatility'
 
-        # Liquidity
         try:
             vol1_mean = vol1.tail(20).mean()
             vol2_mean = vol2.tail(20).mean()
@@ -468,7 +458,6 @@ class PairAnalyzer:
             self._stats['filter_counts']['Liquidity'] += 1
             return None, 'Liquidity'
 
-        # Final stats
         if len(spread) < ROLLING_WINDOW:
             self._stats['filter_counts']['Length'] += 1
             return None, 'Length'
@@ -490,7 +479,6 @@ class PairAnalyzer:
         half_life = calculate_half_life(spread)
         net_score = calculate_net_score(hurst, cadf_confidence, abs(corr), abs_z)
 
-        # FIXED: Always set action based on Z-Score sign (even for WAIT)
         action1, action2 = get_signal(zscore)
 
         if net_score >= MIN_NET_SCORE and abs_z > ZSCORE_ENTRY:
@@ -498,9 +486,7 @@ class PairAnalyzer:
         else:
             entry_status = "⏳ WAIT"
 
-        # FIXED: Percentile calculated using ONLY data up to current date
         if date_idx is not None:
-            # Use only data up to current date
             historical_spread = spread.iloc[:-1] if len(spread) > 1 else spread
         else:
             historical_spread = spread
@@ -569,7 +555,6 @@ class PairAnalyzer:
         return result, 'Pass'
 
     def get_stats(self) -> dict:
-        """Return performance statistics with cache stats"""
         return {
             'filters': self._stats['filter_counts'],
             'cache': {
@@ -581,14 +566,13 @@ class PairAnalyzer:
         }
 
     def clear_cache(self):
-        """Clear all caches"""
         self._coint_cache.clear()
         self._adf_cache.clear()
         self._beta_cache.clear()
         self._hurst_cache.clear()
         logger.info("All caches cleared")
 
-# ==================== F&O STOCKS UNIVERSE (UNCHANGED) ====================
+# ==================== F&O STOCKS UNIVERSE ====================
 STATIC_FNO_STOCKS = [
     "RELIANCE.NS", "TCS.NS", "HDFCBANK.NS", "INFY.NS", "HINDUNILVR.NS",
     "ICICIBANK.NS", "ITC.NS", "SBIN.NS", "BHARTIARTL.NS", "KOTAKBANK.NS",
@@ -740,18 +724,13 @@ def get_position_size(row):
         return "Medium"
     return "Small"
 
-# ==================== VALIDATION FUNCTIONS ====================
+# ==================== VALIDATION ====================
 def validate_against_scanner(original_results: list, new_results: list) -> bool:
-    """
-    Validate that new analysis produces IDENTICAL results to original scanner.
-    Returns True if identical, False otherwise.
-    """
     if len(original_results) != len(new_results):
         logger.error(f"Result count mismatch: {len(original_results)} vs {len(new_results)}")
         return False
 
     for orig, new in zip(original_results, new_results):
-        # Check critical fields
         critical_fields = [
             'Z_Score', 'Net_Score', 'Correlation', 'Rolling_Correlation',
             'Cointegration_PValue', 'Beta', 'Volatility', 'Hurst',
