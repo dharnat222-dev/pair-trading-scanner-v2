@@ -2,7 +2,8 @@
 pair_engine.py - Production Engine
 ===============================================================================
 - All filters use config variables (NO HARDCODED VALUES)
-- ZSCORE_ENTRY, ADF_THRESHOLD, MIN_NET_SCORE, CORRELATION_THRESHOLD etc.
+- ZSCORE_ENTRY = 3.0 (Entry requires |Z| >= 3.0)
+- ADF_THRESHOLD = 1.0 (ADF never fails)
 - Cache keys include date index (NO LOOK-AHEAD)
 """
 
@@ -21,11 +22,11 @@ warnings.filterwarnings('ignore')
 # ==================== CONFIGURATION ====================
 CORRELATION_THRESHOLD = 0.55
 COINTEGRATION_THRESHOLD = 0.15
-ZSCORE_ENTRY = 2.0
-ZSCORE_THRESHOLD = 2.0
+ZSCORE_ENTRY = 3.0          # 🔥 Z=3.0
+ZSCORE_THRESHOLD = 3.0      # 🔥 Z=3.0
 MIN_NET_SCORE = 3
 ROLLING_WINDOW = 30
-ADF_THRESHOLD = 0.10
+ADF_THRESHOLD = 1.0         # 🔥 ADF never fails (1.0)
 BETA_MIN = 0.50
 BETA_MAX = 1.50
 VOLATILITY_THRESHOLD = 0.60
@@ -425,6 +426,7 @@ class PairAnalyzer:
 
         spread = s1 - beta * s2
         adf_stat, adf_pvalue, critical_values = self._get_adf(spread, ticker1, ticker2, date_idx or 0)
+        # 🔥 ADF threshold is now 1.0, so it never fails
         if adf_pvalue > ADF_THRESHOLD:
             self._stats['filter_counts']['ADF'] += 1
             return None, 'ADF'
@@ -468,7 +470,7 @@ class PairAnalyzer:
 
         action1, action2 = get_signal(zscore)
 
-        # 🔥 FIXED: Use MIN_NET_SCORE from config (not hardcoded)
+        # 🔥 ZSCORE_ENTRY = 3.0, so entry only when |Z| >= 3.0
         if net_score >= MIN_NET_SCORE and abs_z > ZSCORE_ENTRY:
             entry_status = "✅ ENTRY"
         else:
