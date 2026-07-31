@@ -251,6 +251,12 @@ def run_backtest():
 
     df_trades = pd.DataFrame(trades)
 
+    # ===== FIX: Remove timezone for Excel =====
+    if 'entry_date' in df_trades.columns:
+        df_trades['entry_date'] = df_trades['entry_date'].dt.tz_localize(None)
+    if 'exit_date' in df_trades.columns:
+        df_trades['exit_date'] = df_trades['exit_date'].dt.tz_localize(None)
+
     winning_trades = df_trades[df_trades['pnl'] > 0]
     losing_trades = df_trades[df_trades['pnl'] < 0]
     total_trades = len(df_trades)
