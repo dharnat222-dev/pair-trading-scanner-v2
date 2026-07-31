@@ -1,11 +1,12 @@
 """
-pair_engine.py - Production Engine (Beta OFF, Rolling Correlation ON)
+pair_engine.py - Production Engine (Sector Filter OFF)
 ===============================================================================
 - All filters use config variables
 - ZSCORE_ENTRY = 3.0
 - ADF_THRESHOLD = 0.10 (ON)
 - Rolling Correlation ENABLED
-- Beta Filter DISABLED
+- Beta Filter ENABLED
+- Sector Filter DISABLED
 - Cache keys include date index (NO LOOK-AHEAD)
 """
 
@@ -366,11 +367,14 @@ class PairAnalyzer:
     def analyze_pair(self, ticker1: str, ticker2: str, close_prices: pd.DataFrame, 
                      volume_data: pd.DataFrame, date_idx: Optional[int] = None) -> Tuple[Optional[dict], Optional[str]]:
         
-        sector1 = self._get_sector(ticker1 + ".NS")
-        sector2 = self._get_sector(ticker2 + ".NS")
-        if sector1 is None or sector2 is None or sector1 != sector2:
-            self._stats['filter_counts']['Sector'] += 1
-            return None, "Sector"
+        # ===== FILTER 0: SECTOR (DISABLED) =====
+        # sector1 = self._get_sector(ticker1 + ".NS")
+        # sector2 = self._get_sector(ticker2 + ".NS")
+        # if sector1 is None or sector2 is None or sector1 != sector2:
+        #     self._stats['filter_counts']['Sector'] += 1
+        #     return None, "Sector"
+        sector1 = "DUMMY"
+        sector2 = "DUMMY"
 
         if date_idx is not None:
             s1 = close_prices[ticker1].iloc[:date_idx+1]
@@ -421,9 +425,14 @@ class PairAnalyzer:
             self._stats['filter_counts']['Cointegration'] += 1
             return None, 'Cointegration'
 
-        # ===== FILTER 5: Beta (DISABLED) =====
-        # Use beta = 1.0 for spread calculation
-        beta = 1.0
+        # ----- FILTER 5: Beta -----
+        beta = self._get_beta(s1, s2, ticker1, ticker2, date_idx or 0)
+        if beta is None:
+            self._stats['filter_counts']['Beta'] += 1
+            return None, 'Beta'
+        if beta < BETA_MIN or beta > BETA_MAX:
+            self._stats['filter_counts']['Beta'] += 1
+            return None, 'Beta'
 
         # ----- FILTER 6: ADF / CADF -----
         spread = s1 - beta * s2
