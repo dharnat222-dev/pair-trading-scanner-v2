@@ -5,6 +5,7 @@ Professional Pair Trading Backtester V17.2 - WALK-FORWARD BACKTEST
 - TRUE walk-forward: every day scans all pairs using ONLY historical data up to that day
 - NO LOOK-AHEAD bias
 - Entry only when Entry_Status == "✅ ENTRY"
+- ACTUAL PRICE-BASED PnL (not Z-score based)
 - Tracks exits, P&L, and performance metrics
 """
 
@@ -36,15 +37,14 @@ except ImportError:
 BACKTEST_YEARS = 2
 MAX_HOLDING_DAYS = 10
 DEBUG_MODE = True
+POSITION_SIZE = 1  # 1 lot (equal weight)
 
 # ==================== TICKERS ====================
 def get_ticker_universe():
-    """Get tickers from pair_engine"""
     try:
         from pair_engine import get_ticker_universe
         return get_ticker_universe()
     except:
-        # Fallback
         return [s for s in STATIC_FNO_STOCKS if s not in BAD_TICKERS]
 
 TICKERS = get_ticker_universe()
@@ -52,7 +52,6 @@ print(f"📊 Total stocks loaded: {len(TICKERS)}")
 
 # ==================== DATA FETCHING ====================
 def fetch_historical_data(tickers, start_date, end_date):
-    """Fetch historical OHLC data for all tickers"""
     print(f"📥 Downloading data from {start_date} to {end_date}...")
     close_data = {}
     volume_data = {}
@@ -77,7 +76,7 @@ def fetch_historical_data(tickers, start_date, end_date):
 # ==================== BACKTEST ENGINE ====================
 def run_backtest():
     print("=" * 80)
-    print("📊 PAIR TRADING BACKTESTER V17.2 - WALK-FORWARD")
+    print("📊 PAIR TRADING BACKTESTER V17.2 - WALK-FORWARD (PRICE PNL)")
     print("=" * 80)
     print("📋 FILTERS (FROM PAIR ENGINE):")
     print(f"   • Sector filter: ON")
@@ -96,7 +95,6 @@ def run_backtest():
     end_date = datetime.now()
     start_date = end_date - timedelta(days=365*BACKTEST_YEARS)
 
-    # Fetch data
     close_df, volume_df = fetch_historical_data(TICKERS, start_date.strftime("%Y-%m-%d"), end_date.strftime("%Y-%m-%d"))
     if close_df.empty:
         print("❌ No data available")
@@ -109,7 +107,6 @@ def run_backtest():
     total_pairs = len(tickers) * (len(tickers) - 1) // 2
     print(f"🔍 Scanning {total_pairs:,} pairs daily...")
 
-    # ===== WALK-FORWARD BACKTEST =====
     analyzer = PairAnalyzer()
     trades = []
     active_trades = {}
@@ -119,7 +116,7 @@ def run_backtest():
         'Liquidity': 0, 'NetScore': 0, 'Passed': 0, 'Total': 0
     }
 
-    start_backtest_idx = 365  # Skip first year for data sufficiency
+    start_backtest_idx = 365
 
     for date_idx in range(start_backtest_idx, len(close_df)):
         current_date = close_df.index[date_idx]
@@ -142,22 +139,30 @@ def run_backtest():
                 current_z = (spread - rolling_mean) / rolling_std if rolling_std != 0 else 0
 
                 entry_z = trade['entry_z']
+                
+                # Calculate actual price-based PnL
+                price1_entry = trade['entry_price1']
+                price2_entry = trade['entry_price2']
+                price1_exit = s1.iloc[-1]
+                price2_exit = s2.iloc[-1]
+
                 if trade['action'] == 'BUY_SPREAD':
-                    pnl = (current_z - entry_z) / abs(entry_z) * 100
+                    # LONG Ticker1, SHORT Ticker2
+                    pnl = ((price1_exit - price1_entry) / price1_entry - 
+                           (price2_exit - price2_entry) / price2_entry) * 100
                 else:
-                    pnl = (entry_z - current_z) / abs(entry_z) * 100
+                    # SHORT Ticker1, LONG Ticker2
+                    pnl = ((price1_entry - price1_exit) / price1_entry + 
+                           (price2_exit - price2_entry) / price2_entry) * 100
 
                 exit_reason = None
                 exit_z = current_z
 
-                # Exit: Z crosses zero
                 if (trade['entry_z'] > 0 and current_z <= 0) or (trade['entry_z'] < 0 and current_z >= 0):
                     exit_reason = "Z_TO_ZERO"
                     exit_z = 0
-                # Exit: Max holding period
                 elif trade['holding_days'] >= MAX_HOLDING_DAYS:
                     exit_reason = "MAX_HOLDING"
-                # Exit: Stop loss (2 standard deviations against trade)
                 elif abs(current_z - entry_z) >= 2.0:
                     exit_reason = "STOP_LOSS"
 
@@ -165,6 +170,8 @@ def run_backtest():
                     trade['exit_date'] = current_date
                     trade['exit_z'] = exit_z
                     trade['pnl'] = pnl
+                    trade['exit_price1'] = price1_exit
+                    trade['exit_price2'] = price2_exit
                     trade['exit_reason'] = exit_reason
                     expired_trades.append(trade_id)
                     trades.append(trade)
@@ -179,12 +186,10 @@ def run_backtest():
         for trade_id in expired_trades:
             del active_trades[trade_id]
 
-        # ----- ENTRY SCAN (USING PAIR ENGINE, NO LOOK-AHEAD) -----
-        # Get data up to current date only
+        # ----- ENTRY SCAN -----
         close_subset = close_df.iloc[:date_idx+1]
         volume_subset = volume_df.iloc[:date_idx+1]
         
-        # Scan all pairs
         qualified_pairs = []
         for i in range(len(tickers)):
             for j in range(i+1, len(tickers)):
@@ -194,11 +199,9 @@ def run_backtest():
                 if pair_key in active_trades:
                     continue
 
-                # Use pair_engine's analyze_pair with date_idx
                 result, stage = analyzer.analyze_pair(t1, t2, close_subset, volume_subset)
                 filter_counts['Total'] += 1
                 
-                # Only ENTRY status (not WAIT)
                 if result is not None and result['Entry_Status'] == "✅ ENTRY":
                     filter_counts['Passed'] += 1
                     qualified_pairs.append(result)
@@ -206,7 +209,6 @@ def run_backtest():
                     if stage in filter_counts:
                         filter_counts[stage] += 1
 
-        # Enter new trades
         for pair in qualified_pairs:
             pair_key = f"{pair['Ticker1']}_{pair['Ticker2']}"
             if pair_key in active_trades:
@@ -215,6 +217,10 @@ def run_backtest():
             zscore = pair['Z_Score']
             action = 'SELL_SPREAD' if zscore > 0 else 'BUY_SPREAD'
             
+            # Get entry prices
+            price1 = close_df[pair['Ticker1']].iloc[date_idx]
+            price2 = close_df[pair['Ticker2']].iloc[date_idx]
+            
             trade = {
                 'ticker1': pair['Ticker1'],
                 'ticker2': pair['Ticker2'],
@@ -222,6 +228,8 @@ def run_backtest():
                 'entry_z': zscore,
                 'entry_spread': pair['Rolling_Mean'],
                 'entry_std': pair['Rolling_Std'],
+                'entry_price1': price1,
+                'entry_price2': price2,
                 'beta': pair['Beta'],
                 'action': action,
                 'correlation': pair['Correlation'],
@@ -230,11 +238,13 @@ def run_backtest():
                 'exit_date': None,
                 'exit_z': None,
                 'pnl': None,
+                'exit_price1': None,
+                'exit_price2': None,
                 'exit_reason': None
             }
             active_trades[pair_key] = trade
 
-    # Close remaining trades
+    # Close remaining
     for trade in active_trades.values():
         trade['exit_date'] = close_df.index[-1]
         trade['exit_z'] = trade['entry_z']
@@ -242,7 +252,7 @@ def run_backtest():
         trade['exit_reason'] = "END_OF_BACKTEST"
         trades.append(trade)
 
-    # ===== CALCULATE METRICS =====
+    # ===== ANALYZE RESULTS =====
     print(f"\n📊 Analyzing {len(trades)} trades...")
 
     if not trades:
@@ -251,7 +261,7 @@ def run_backtest():
 
     df_trades = pd.DataFrame(trades)
 
-    # ===== FIX: Remove timezone for Excel =====
+    # Remove timezone for Excel
     if 'entry_date' in df_trades.columns:
         df_trades['entry_date'] = df_trades['entry_date'].dt.tz_localize(None)
     if 'exit_date' in df_trades.columns:
@@ -276,13 +286,16 @@ def run_backtest():
     profit_factor = gross_profit / gross_loss if gross_loss > 0 else float('inf')
     expectancy = avg_return
 
+    # Equity curve and drawdown
+    df_trades = df_trades.sort_values('exit_date')
+    df_trades['cumulative_pnl'] = df_trades['pnl'].cumsum()
+    df_trades['running_max'] = df_trades['cumulative_pnl'].expanding().max()
+    df_trades['drawdown'] = df_trades['cumulative_pnl'] - df_trades['running_max']
+    max_drawdown = df_trades['drawdown'].min()
+
+    # Sharpe ratio
     daily_returns = df_trades['pnl'] / df_trades['holding_days']
     sharpe = daily_returns.mean() / daily_returns.std() * np.sqrt(252) if daily_returns.std() > 0 else 0
-
-    cumulative = df_trades['pnl'].cumsum()
-    running_max = cumulative.expanding().max()
-    drawdown = cumulative - running_max
-    max_drawdown = drawdown.min()
 
     avg_z_entry = df_trades['entry_z'].mean()
     avg_z_exit = df_trades['exit_z'].mean()
