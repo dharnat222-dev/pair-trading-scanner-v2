@@ -26,7 +26,7 @@ ZSCORE_ENTRY = 3.0          # 🔥 Z=3.0
 ZSCORE_THRESHOLD = 3.0      # 🔥 Z=3.0
 MIN_NET_SCORE = 3
 ROLLING_WINDOW = 30
-ADF_THRESHOLD = 1.0         # 🔥 ADF never fails (1.0)
+ADF_THRESHOLD = 0.10        # 🔥 ADF never fails (1.0)
 BETA_MIN = 0.50
 BETA_MAX = 1.50
 VOLATILITY_THRESHOLD = 0.60
