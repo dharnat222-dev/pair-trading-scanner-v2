@@ -708,4 +708,10 @@ def get_trade_quality(row):
 def get_position_size(row):
     vol_score = 1 - min(row['Volatility'] / 0.4, 1)
     liq_score = min(row['Avg_Volume_1'] / 10000000, 1)
-    beta_score = 1 - min(abs(row['Beta'] - 1) / 0.2, 
+    beta_score = 1 - min(abs(row['Beta'] - 1) / 0.2, 1)
+    total_score = (0.4 * vol_score + 0.4 * liq_score + 0.2 * beta_score)
+    if total_score >= 0.7:
+        return "Large"
+    elif total_score >= 0.4:
+        return "Medium"
+    return "Small"
