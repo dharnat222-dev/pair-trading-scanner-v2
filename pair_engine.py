@@ -406,14 +406,6 @@ class PairAnalyzer:
 
         # ===== FILTER 3: Rolling Correlation (DISABLED) =====
         rolling_corr_last = 0.5  # Dummy value
-        # rolling_corr = ret1_last.rolling(window=ROLLING_WINDOW).corr(ret2_last)
-        # if len(rolling_corr) == 0:
-        #     self._stats['filter_counts']['RollCorr'] += 1
-        #     return None, 'RollCorr'
-        # rolling_corr_last = rolling_corr.iloc[-1]
-        # if pd.isna(rolling_corr_last) or abs(rolling_corr_last) < 0.5:
-        #     self._stats['filter_counts']['RollCorr'] += 1
-        #     return None, 'RollCorr'
 
         # ----- FILTER 4: Cointegration -----
         coint_p = self._get_coint(s1, s2, ticker1, ticker2, date_idx or 0)
@@ -611,34 +603,4 @@ def get_mean_reversion_probability(row):
         corr = abs(row.get('Correlation', 0.7))
         coint_p = row.get('Cointegration_PValue', 0.05)
         hurst = row.get('Hurst', 0.5)
-        half_life = row.get('Half_Life', 60)
-        adf_p = row.get('ADF_PValue', 0.05)
-        z_score = abs(row.get('Z_Score', 0))
-
-        hurst_score = get_hurst_score(hurst)
-        cadf_score = get_cadf_score(row.get('CADF_Confidence', 0))
-        corr_score = get_correlation_score(corr)
-        net_score = hurst_score + cadf_score + corr_score
-
-        z_score_score = min(z_score / ZSCORE_ENTRY, 1.0)
-        coint_score = 1 - min(coint_p / 0.05, 1.0)
-
-        if half_life <= 30:
-            hl_score = 1.0
-        elif half_life <= 60:
-            hl_score = 0.7
-        elif half_life <= 90:
-            hl_score = 0.4
-        else:
-            hl_score = 0.1
-
-        total_score = (0.30 * net_score / 6 + 0.25 * coint_score + 
-                       0.20 * hl_score + 0.15 * z_score_score + 
-                       0.10 * (1 - min(adf_p / 0.05, 1.0)))
-
-        return min(round(total_score * 100, 2), 100.0)
-    except:
-        return 50.0
-
-def get_mean_reversion_rating(row):
-    half_life = row.get('
+        half_life
