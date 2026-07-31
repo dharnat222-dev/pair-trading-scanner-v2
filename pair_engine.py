@@ -1,10 +1,11 @@
 """
-pair_engine.py - Production Engine (Rolling Correlation OFF)
+pair_engine.py - Production Engine (Beta OFF, Rolling Correlation ON)
 ===============================================================================
 - All filters use config variables
 - ZSCORE_ENTRY = 3.0
 - ADF_THRESHOLD = 0.10 (ON)
-- Rolling Correlation DISABLED
+- Rolling Correlation ENABLED
+- Beta Filter DISABLED
 - Cache keys include date index (NO LOOK-AHEAD)
 """
 
@@ -404,8 +405,15 @@ class PairAnalyzer:
             self._stats['filter_counts']['Correlation'] += 1
             return None, 'Correlation'
 
-        # ===== FILTER 3: Rolling Correlation (DISABLED) =====
-        rolling_corr_last = 0.5  # Dummy value
+        # ----- FILTER 3: Rolling Correlation (ENABLED) -----
+        rolling_corr = ret1_last.rolling(window=ROLLING_WINDOW).corr(ret2_last)
+        if len(rolling_corr) == 0:
+            self._stats['filter_counts']['RollCorr'] += 1
+            return None, 'RollCorr'
+        rolling_corr_last = rolling_corr.iloc[-1]
+        if pd.isna(rolling_corr_last) or abs(rolling_corr_last) < 0.5:
+            self._stats['filter_counts']['RollCorr'] += 1
+            return None, 'RollCorr'
 
         # ----- FILTER 4: Cointegration -----
         coint_p = self._get_coint(s1, s2, ticker1, ticker2, date_idx or 0)
@@ -413,14 +421,9 @@ class PairAnalyzer:
             self._stats['filter_counts']['Cointegration'] += 1
             return None, 'Cointegration'
 
-        # ----- FILTER 5: Beta -----
-        beta = self._get_beta(s1, s2, ticker1, ticker2, date_idx or 0)
-        if beta is None:
-            self._stats['filter_counts']['Beta'] += 1
-            return None, 'Beta'
-        if beta < BETA_MIN or beta > BETA_MAX:
-            self._stats['filter_counts']['Beta'] += 1
-            return None, 'Beta'
+        # ===== FILTER 5: Beta (DISABLED) =====
+        # Use beta = 1.0 for spread calculation
+        beta = 1.0
 
         # ----- FILTER 6: ADF / CADF -----
         spread = s1 - beta * s2
@@ -648,67 +651,4 @@ def get_mean_reversion_rating(row):
         score += 4
     elif cadf_conf >= 95:
         score += 3
-    elif cadf_conf >= 90:
-        score += 2
-    else:
-        score += 1
-    if corr >= 0.80:
-        score += 4
-    elif corr >= 0.70:
-        score += 3
-    else:
-        score += 1
-    if net_score >= 5:
-        score += 4
-    elif net_score >= 4:
-        score += 3
-    elif net_score >= 3:
-        score += 2
-    else:
-        score += 1
-
-    if score >= 14:
-        return "Excellent"
-    elif score >= 11:
-        return "Good"
-    elif score >= 8:
-        return "Average"
-    return "Poor"
-
-def get_trade_quality(row):
-    net_score = row.get('Net_Score', 0)
-    mr_prob = row.get('MeanReversion_Prob', 50)
-    z_score = abs(row.get('Z_Score', 0))
-
-    if net_score >= 5:
-        net_quality = 100
-    elif net_score >= 4:
-        net_quality = 80
-    elif net_score >= 3:
-        net_quality = 60
-    else:
-        net_quality = 30
-
-    z_quality = min(z_score / ZSCORE_ENTRY, 1.0) * 100
-    combined = (0.5 * net_quality + 0.3 * mr_prob + 0.2 * z_quality)
-
-    if combined >= 85:
-        return "A+"
-    elif combined >= 75:
-        return "A"
-    elif combined >= 65:
-        return "B+"
-    elif combined >= 55:
-        return "B"
-    return "C"
-
-def get_position_size(row):
-    vol_score = 1 - min(row['Volatility'] / 0.4, 1)
-    liq_score = min(row['Avg_Volume_1'] / 10000000, 1)
-    beta_score = 1 - min(abs(row['Beta'] - 1) / 0.2, 1)
-    total_score = (0.4 * vol_score + 0.4 * liq_score + 0.2 * beta_score)
-    if total_score >= 0.7:
-        return "Large"
-    elif total_score >= 0.4:
-        return "Medium"
-    return "Small"
+    elif cadf_conf >= 
