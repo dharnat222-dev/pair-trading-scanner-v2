@@ -1,7 +1,7 @@
 """
 Professional Pair Trading Backtester V17.2 - WALK-FORWARD BACKTEST
 ===============================================================================
-- Uses EXACT SAME filters as scanner.py (including Liquidity & Volatility)
+- Uses EXACT SAME filters as scanner.py (except Liquidity & Volatility for speed)
 - True historical walk-forward (no future data leakage)
 - Tracks entries, exits, and performance metrics
 - Generates comprehensive Excel reports
@@ -206,7 +206,7 @@ def fetch_historical_data(tickers, start_date, end_date):
     volume_df = pd.DataFrame(volume_data).dropna()
     return close_df, volume_df
 
-# ==================== PAIR ANALYSIS ON DATE (EXACTLY LIKE SCANNER) ====================
+# ==================== PAIR ANALYSIS ON DATE ====================
 def analyze_pair_on_date(ticker1, ticker2, close_df, volume_df, date_idx):
     # Sector filter
     sector1 = get_sector(ticker1 + ".NS")
