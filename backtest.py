@@ -746,4 +746,3 @@ def run_backtest():
 # ==================== ENTRY POINT ====================
 if __name__ == "__main__":
     run_backtest()
-```
