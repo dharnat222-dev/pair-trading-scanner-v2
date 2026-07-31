@@ -1,9 +1,8 @@
 """
 Professional Pair Trading Backtester V17.2 - PRODUCTION GRADE
 ===============================================================================
-- 5 Year Backtest
-- Transaction Costs (Brokerage, STT, Exchange, Slippage)
-- Parameter Optimization Ready
+- Full 5 Year Backtest (FIXED: no data trimming)
+- Transaction Costs
 - Walk-forward with NO LOOK-AHEAD
 - Actual Price-based PnL
 """
@@ -32,17 +31,17 @@ except ImportError:
     exit(1)
 
 # ==================== CONFIGURATION ====================
-BACKTEST_YEARS = 5  # 🔥 5 વર્ષ
+BACKTEST_YEARS = 5
 MAX_HOLDING_DAYS = 10
 DEBUG_MODE = True
 POSITION_SIZE = 1
 
 # ==================== TRANSACTION COSTS ====================
-BROKERAGE = 0.0005      # 0.05% (દા.ત. Zerodha)
-STT = 0.0001            # 0.01% STT
-EXCHANGE_CHARGE = 0.00002  # 0.002%
-SLIPPAGE = 0.0005       # 0.05% સ્લિપેજ
-TOTAL_COST = BROKERAGE + STT + EXCHANGE_CHARGE + SLIPPAGE  # ~0.00112 (0.112%)
+BROKERAGE = 0.0005
+STT = 0.0001
+EXCHANGE_CHARGE = 0.00002
+SLIPPAGE = 0.0005
+TOTAL_COST = BROKERAGE + STT + EXCHANGE_CHARGE + SLIPPAGE
 
 # ==================== TICKERS ====================
 def get_ticker_universe():
@@ -55,7 +54,7 @@ def get_ticker_universe():
 TICKERS = get_ticker_universe()
 print(f"📊 Total stocks loaded: {len(TICKERS)}")
 
-# ==================== DATA FETCHING ====================
+# ==================== DATA FETCHING (FIXED) ====================
 def fetch_historical_data(tickers, start_date, end_date):
     print(f"📥 Downloading data from {start_date} to {end_date}...")
     close_data = {}
@@ -74,8 +73,22 @@ def fetch_historical_data(tickers, start_date, end_date):
         except:
             continue
     print(f"    ✅ Loaded {len(close_data)} stocks")
-    close_df = pd.DataFrame(close_data).dropna()
-    volume_df = pd.DataFrame(volume_data).dropna()
+    
+    close_df = pd.DataFrame(close_data)
+    volume_df = pd.DataFrame(volume_data)
+    
+    # FIXED: Keep stocks with at least 60% data (instead of dropna)
+    min_data_points = int(len(close_df.index) * 0.6) if len(close_df.index) > 0 else 100
+    close_df = close_df.dropna(thresh=min_data_points, axis=1)
+    volume_df = volume_df.dropna(thresh=min_data_points, axis=1)
+    
+    # Align indices
+    common_idx = close_df.index.intersection(volume_df.index)
+    if len(common_idx) > 0:
+        close_df = close_df.loc[common_idx]
+        volume_df = volume_df.loc[common_idx]
+    
+    print(f"    ✅ Final: {len(close_df.columns)} stocks over {len(close_df)} days")
     return close_df, volume_df
 
 # ==================== BACKTEST ENGINE ====================
@@ -127,7 +140,7 @@ def run_backtest(
 
     for date_idx in range(start_backtest_idx, len(close_df)):
         current_date = close_df.index[date_idx]
-        if date_idx % 30 == 0:
+        if date_idx % 100 == 0:
             print(f"    Processing {current_date.strftime('%Y-%m-%d')} ({date_idx}/{len(close_df)})")
 
         # ----- EXIT CHECKS -----
@@ -147,7 +160,6 @@ def run_backtest(
 
                 entry_z = trade['entry_z']
                 
-                # Actual price-based PnL
                 price1_entry = trade['entry_price1']
                 price2_entry = trade['entry_price2']
                 price1_exit = s1.iloc[-1]
@@ -160,9 +172,8 @@ def run_backtest(
                     pnl = ((price1_entry - price1_exit) / price1_entry + 
                            (price2_exit - price2_entry) / price2_entry) * 100
 
-                # Apply transaction costs
                 if include_costs:
-                    pnl -= TOTAL_COST * 100  # Entry + Exit
+                    pnl -= TOTAL_COST * 100
 
                 exit_reason = None
                 exit_z = current_z
@@ -293,7 +304,6 @@ def run_backtest(
     profit_factor = gross_profit / gross_loss if gross_loss > 0 else float('inf')
     expectancy = avg_return
 
-    # Equity curve
     df_trades = df_trades.sort_values('exit_date')
     df_trades['cumulative'] = df_trades['pnl'].cumsum()
     df_trades['running_max'] = df_trades['cumulative'].expanding().max()
@@ -389,63 +399,5 @@ def run_backtest(
         'pairs': pair_perf
     }
 
-# ==================== OPTIMIZATION ====================
-def optimize_parameters():
-    print("\n" + "=" * 80)
-    print("🔧 PARAMETER OPTIMIZATION")
-    print("=" * 80)
-    
-    results = []
-    zscore_options = [1.8, 2.0, 2.2]
-    holding_options = [5, 10, 15]
-    
-    for z in zscore_options:
-        for h in holding_options:
-            print(f"\n📊 Testing Z={z}, Hold={h}...")
-            # Run backtest with these parameters
-            result = run_backtest(
-                years=3,  # Faster for optimization
-                max_holding=h,
-                zscore_entry=z,
-                min_net_score=2,  # Looser for more trades
-                include_costs=True
-            )
-            if result:
-                metrics = result['metrics']
-                win_rate = float(metrics[metrics['Metric'] == 'Win Rate (%)']['Value'].values[0])
-                pf = float(metrics[metrics['Metric'] == 'Profit Factor']['Value'].values[0])
-                trades = int(metrics[metrics['Metric'] == 'Total Trades']['Value'].values[0])
-                
-                results.append({
-                    'Z_Score': z,
-                    'Max_Holding': h,
-                    'Trades': trades,
-                    'Win_Rate': win_rate,
-                    'Profit_Factor': pf
-                })
-    
-    # Summary
-    print("\n" + "=" * 80)
-    print("📊 OPTIMIZATION RESULTS")
-    print("=" * 80)
-    df_opt = pd.DataFrame(results)
-    print(df_opt.to_string(index=False))
-    
-    # Best
-    best = df_opt.loc[df_opt['Profit_Factor'].idxmax()]
-    print("\n🏆 BEST PARAMETERS:")
-    print(f"   Z-Score: {best['Z_Score']}")
-    print(f"   Max Holding: {best['Max_Holding']}")
-    print(f"   Win Rate: {best['Win_Rate']:.2f}%")
-    print(f"   Profit Factor: {best['Profit_Factor']:.2f}")
-    print("=" * 80)
-    
-    return df_opt
-
-# ==================== ENTRY POINT ====================
 if __name__ == "__main__":
-    # Run 5-year backtest
-    result = run_backtest(years=5, include_costs=True)
-    
-    # Run optimization (optional - uncomment to run)
-    # optimize_parameters()
+    run_backtest(years=5, include_costs=True)
