@@ -43,13 +43,16 @@ def analyze_exit_reasons(df):
     
     print(exit_stats.to_string())
     
-    # Best exit reason
-    best = exit_stats.loc[exit_stats['Avg_PnL'].idxmax()]
-    print(f"\n🏆 Best Exit Reason: {exit_stats.index[exit_stats['Avg_PnL'].idxmax()]} (Avg PnL: {best['Avg_PnL']:.2f}%)")
-    
-    # Worst exit reason
-    worst = exit_stats.loc[exit_stats['Avg_PnL'].idxmin()]
-    print(f"⚠️ Worst Exit Reason: {exit_stats.index[exit_stats['Avg_PnL'].idxmin()]} (Avg PnL: {worst['Avg_PnL']:.2f}%)")
+    # Best exit reason - FIXED
+    if not exit_stats.empty:
+        best_exit = exit_stats['Avg_PnL'].idxmax()
+        best = exit_stats.loc[best_exit]
+        print(f"\n🏆 Best Exit Reason: {best_exit} (Avg PnL: {best['Avg_PnL']:.2f}%)")
+        
+        # Worst exit reason - FIXED
+        worst_exit = exit_stats['Avg_PnL'].idxmin()
+        worst = exit_stats.loc[worst_exit]
+        print(f"⚠️ Worst Exit Reason: {worst_exit} (Avg PnL: {worst['Avg_PnL']:.2f}%)")
     
     return exit_stats
 
@@ -63,7 +66,7 @@ def analyze_sector_performance(df):
     df['sector2'] = df['ticker2'].apply(lambda x: get_sector(x + ".NS"))
     
     # Filter out None sectors
-    df_sector = df[(df['sector1'] is not None) & (df['sector2'] is not None)]
+    df_sector = df[(df['sector1'].notna()) & (df['sector2'].notna())]
     
     if df_sector.empty:
         print("⚠️ No sector data available")
@@ -108,9 +111,11 @@ def analyze_zscore_ranges(df):
     
     print(z_stats.to_string())
     
-    # Best range
-    best = z_stats.loc[z_stats['Avg_PnL'].idxmax()]
-    print(f"\n🏆 Best Z-Score Range: {z_stats.index[z_stats['Avg_PnL'].idxmax()]} (Avg PnL: {best['Avg_PnL']:.2f}%)")
+    # Best range - FIXED
+    if not z_stats.empty:
+        best_z = z_stats['Avg_PnL'].idxmax()
+        best = z_stats.loc[best_z]
+        print(f"\n🏆 Best Z-Score Range: {best_z} (Avg PnL: {best['Avg_PnL']:.2f}%)")
     
     return z_stats
 
@@ -180,13 +185,6 @@ def analyze_win_loss_patterns(df):
     
     print(win_loss_stats.to_string())
     
-    # Monthly performance
-    df['month'] = df['entry_date'].dt.to_period('M')
-    monthly = df.groupby('month')['pnl'].sum().round(2)
-    
-    print("\n📅 MONTHLY PnL:")
-    print(monthly.to_string())
-    
     return win_loss_stats
 
 def generate_recommendations(df, exit_stats, z_stats):
@@ -195,9 +193,10 @@ def generate_recommendations(df, exit_stats, z_stats):
     print("=" * 60)
     
     # Find worst exit reason
-    if exit_stats is not None:
-        worst_exit = exit_stats.index[exit_stats['Avg_PnL'].idxmin()]
-        print(f"1. ⚠️ Worst Exit Reason: '{worst_exit}' (Avg PnL: {exit_stats.loc[worst_exit]['Avg_PnL']:.2f}%)")
+    if exit_stats is not None and not exit_stats.empty:
+        worst_exit = exit_stats['Avg_PnL'].idxmin()
+        worst = exit_stats.loc[worst_exit]
+        print(f"1. ⚠️ Worst Exit Reason: '{worst_exit}' (Avg PnL: {worst['Avg_PnL']:.2f}%)")
         if worst_exit == "MAX_HOLDING":
             print("   → Consider reducing MAX_HOLDING_DAYS from 10 to 7 or 5")
         elif worst_exit == "STOP_LOSS":
@@ -206,24 +205,14 @@ def generate_recommendations(df, exit_stats, z_stats):
             print("   → Z_TO_ZERO is working well, keep it")
     
     # Find best Z-score range
-    if z_stats is not None:
-        best_z = z_stats.index[z_stats['Avg_PnL'].idxmax()]
-        print(f"2. 🏆 Best Z-Score Range: '{best_z}' (Avg PnL: {z_stats.loc[best_z]['Avg_PnL']:.2f}%)")
+    if z_stats is not None and not z_stats.empty:
+        best_z = z_stats['Avg_PnL'].idxmax()
+        best = z_stats.loc[best_z]
+        print(f"2. 🏆 Best Z-Score Range: '{best_z}' (Avg PnL: {best['Avg_PnL']:.2f}%)")
         if best_z == "2.5-3.0" or best_z == "3.0+":
             print("   → Consider increasing ZSCORE_ENTRY from 2.0 to 2.2 or 2.5")
         elif best_z == "2.0-2.2":
             print("   → Current Z-Score 2.0 is good, keep it")
-    
-    # Find losing pairs
-    pair_stats = df.groupby(['ticker1', 'ticker2']).agg({
-        'pnl': ['count', 'sum']
-    }).round(2)
-    pair_stats.columns = ['Trades', 'Total_PnL']
-    losing_pairs = pair_stats[pair_stats['Total_PnL'] < 0]
-    
-    if not losing_pairs.empty:
-        print(f"3. ⚠️ {len(losing_pairs)} Pairs have negative total PnL")
-        print(f"   → Consider removing these pairs from scanner or using a pair filter")
 
 # ==================== MAIN ====================
 def main():
