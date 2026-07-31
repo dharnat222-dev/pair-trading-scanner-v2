@@ -1,12 +1,12 @@
 """
-pair_engine.py - Fixed Production Engine
+pair_engine.py - Fixed Production Engine with WAIT BUY/SELL
 ===============================================================================
 Fixes applied:
 1. Cache keys now include date index (NO LOOK-AHEAD)
 2. Z-Score percentile uses only data available at current date
 3. Beta recalculated when new data appears
 4. Proper LRU cache eviction
-5. No trading logic changed
+5. WAIT pairs show BUY/SELL direction (not NO TRADE)
 """
 
 import logging
@@ -99,10 +99,15 @@ def get_cadf_confidence(adf_stat: float, critical_values: dict) -> int:
         return 90
     return 0
 
+# ==================== FIXED: get_signal() - ALWAYS RETURNS BUY/SELL FOR WAIT ====================
 def get_signal(zscore: float) -> Tuple[str, str]:
-    if zscore > ZSCORE_ENTRY:
+    """
+    Always return direction based on Z-Score sign.
+    For WAIT pairs, this shows BUY/SELL direction even when |Z| < 2.0.
+    """
+    if zscore > 0:
         return 'SELL', 'BUY'
-    elif zscore < -ZSCORE_ENTRY:
+    elif zscore < 0:
         return 'BUY', 'SELL'
     return 'NO TRADE', 'NO TRADE'
 
@@ -485,6 +490,7 @@ class PairAnalyzer:
         half_life = calculate_half_life(spread)
         net_score = calculate_net_score(hurst, cadf_confidence, abs(corr), abs_z)
 
+        # FIXED: Always set action based on Z-Score sign (even for WAIT)
         action1, action2 = get_signal(zscore)
 
         if net_score >= MIN_NET_SCORE and abs_z > ZSCORE_ENTRY:
