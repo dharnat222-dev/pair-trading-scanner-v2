@@ -603,4 +603,112 @@ def get_mean_reversion_probability(row):
         corr = abs(row.get('Correlation', 0.7))
         coint_p = row.get('Cointegration_PValue', 0.05)
         hurst = row.get('Hurst', 0.5)
-        half_life
+        half_life = row.get('Half_Life', 60)
+        adf_p = row.get('ADF_PValue', 0.05)
+        z_score = abs(row.get('Z_Score', 0))
+
+        hurst_score = get_hurst_score(hurst)
+        cadf_score = get_cadf_score(row.get('CADF_Confidence', 0))
+        corr_score = get_correlation_score(corr)
+        net_score = hurst_score + cadf_score + corr_score
+
+        z_score_score = min(z_score / ZSCORE_ENTRY, 1.0)
+        coint_score = 1 - min(coint_p / 0.05, 1.0)
+
+        if half_life <= 30:
+            hl_score = 1.0
+        elif half_life <= 60:
+            hl_score = 0.7
+        elif half_life <= 90:
+            hl_score = 0.4
+        else:
+            hl_score = 0.1
+
+        total_score = (0.30 * net_score / 6 + 0.25 * coint_score + 
+                       0.20 * hl_score + 0.15 * z_score_score + 
+                       0.10 * (1 - min(adf_p / 0.05, 1.0)))
+
+        return min(round(total_score * 100, 2), 100.0)
+    except:
+        return 50.0
+
+def get_mean_reversion_rating(row):
+    half_life = row.get('Half_Life', 60)
+    hurst = row.get('Hurst', 0.5)
+    corr = abs(row.get('Correlation', 0.7))
+    net_score = row.get('Net_Score', 0)
+
+    score = 0
+    if hurst < 0.5:
+        score += 4
+    else:
+        score += 1
+    cadf_conf = row.get('CADF_Confidence', 0)
+    if cadf_conf >= 99:
+        score += 4
+    elif cadf_conf >= 95:
+        score += 3
+    elif cadf_conf >= 90:
+        score += 2
+    else:
+        score += 1
+    if corr >= 0.80:
+        score += 4
+    elif corr >= 0.70:
+        score += 3
+    else:
+        score += 1
+    if net_score >= 5:
+        score += 4
+    elif net_score >= 4:
+        score += 3
+    elif net_score >= 3:
+        score += 2
+    else:
+        score += 1
+
+    if score >= 14:
+        return "Excellent"
+    elif score >= 11:
+        return "Good"
+    elif score >= 8:
+        return "Average"
+    return "Poor"
+
+def get_trade_quality(row):
+    net_score = row.get('Net_Score', 0)
+    mr_prob = row.get('MeanReversion_Prob', 50)
+    z_score = abs(row.get('Z_Score', 0))
+
+    if net_score >= 5:
+        net_quality = 100
+    elif net_score >= 4:
+        net_quality = 80
+    elif net_score >= 3:
+        net_quality = 60
+    else:
+        net_quality = 30
+
+    z_quality = min(z_score / ZSCORE_ENTRY, 1.0) * 100
+    combined = (0.5 * net_quality + 0.3 * mr_prob + 0.2 * z_quality)
+
+    if combined >= 85:
+        return "A+"
+    elif combined >= 75:
+        return "A"
+    elif combined >= 65:
+        return "B+"
+    elif combined >= 55:
+        return "B"
+    return "C"
+
+def get_position_size(row):
+    vol_score = 1 - min(row['Volatility'] / 0.4, 1)
+    liq_score = min(row['Avg_Volume_1'] / 10000000, 1)
+    beta_score = 1 - min(abs(row['Beta'] - 1) / 0.2, 1)
+    total_score = (0.4 * vol_score + 0.4 * liq_score + 0.2 * beta_score)
+    if total_score >= 0.7:
+        return "Large"
+    elif total_score >= 0.4:
+        return "Medium"
+    return "Small"
