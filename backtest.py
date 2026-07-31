@@ -1,4 +1,3 @@
-```python
 """
 Professional Pair Trading Backtester V17.2 - WALK-FORWARD BACKTEST
 ===============================================================================
