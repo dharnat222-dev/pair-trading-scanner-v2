@@ -1,10 +1,12 @@
 """
-Professional Pair Trading Backtester V17.2 - PRODUCTION GRADE
+Professional Pair Trading Backtester V17.2 - WALK-FORWARD BACKTEST
 ===============================================================================
-- Full 5 Year Backtest (FIXED: no data trimming)
-- Transaction Costs
-- Walk-forward with NO LOOK-AHEAD
-- Actual Price-based PnL
+- Uses pair_engine.py as SINGLE SOURCE OF TRUTH (same as scanner.py)
+- TRUE walk-forward: every day scans all pairs using ONLY historical data up to that day
+- NO LOOK-AHEAD bias
+- Entry only when Entry_Status == "✅ ENTRY"
+- ACTUAL PRICE-BASED PnL (not Z-score based)
+- Tracks exits, P&L, and performance metrics
 """
 
 import pandas as pd
@@ -13,6 +15,7 @@ import yfinance as yf
 from datetime import datetime, timedelta
 import os
 import warnings
+from concurrent.futures import ThreadPoolExecutor, as_completed
 warnings.filterwarnings('ignore')
 
 # ==================== IMPORT FROM PAIR ENGINE ====================
@@ -27,7 +30,7 @@ try:
     )
     print(f"✅ Using pair_engine.py as source of truth")
 except ImportError:
-    print("❌ pair_engine.py not found.")
+    print("❌ pair_engine.py not found. Please ensure pair_engine.py exists.")
     exit(1)
 
 # ==================== CONFIGURATION ====================
@@ -35,6 +38,10 @@ BACKTEST_YEARS = 5
 MAX_HOLDING_DAYS = 10
 DEBUG_MODE = True
 POSITION_SIZE = 1
+STOP_LOSS_SD = 2.5          # 🔥 NEW: 2.0 થી વધારીને 2.5
+
+# ==================== EXCLUDED SECTORS ====================
+EXCLUDED_SECTORS = ['IT', 'REALTY']  # 🔥 NEW: IT અને REALTY exclude
 
 # ==================== TRANSACTION COSTS ====================
 BROKERAGE = 0.0005
@@ -54,7 +61,15 @@ def get_ticker_universe():
 TICKERS = get_ticker_universe()
 print(f"📊 Total stocks loaded: {len(TICKERS)}")
 
-# ==================== DATA FETCHING (FIXED) ====================
+# ==================== SECTOR MAP ====================
+try:
+    from sector_map import get_sector
+except ImportError:
+    def get_sector(ticker):
+        return None
+    print("⚠️ sector_map.py not found. Sector filter disabled.")
+
+# ==================== DATA FETCHING ====================
 def fetch_historical_data(tickers, start_date, end_date):
     print(f"📥 Downloading data from {start_date} to {end_date}...")
     close_data = {}
@@ -77,7 +92,7 @@ def fetch_historical_data(tickers, start_date, end_date):
     close_df = pd.DataFrame(close_data)
     volume_df = pd.DataFrame(volume_data)
     
-    # FIXED: Keep stocks with at least 60% data (instead of dropna)
+    # Keep stocks with at least 60% data
     min_data_points = int(len(close_df.index) * 0.6) if len(close_df.index) > 0 else 100
     close_df = close_df.dropna(thresh=min_data_points, axis=1)
     volume_df = volume_df.dropna(thresh=min_data_points, axis=1)
@@ -107,6 +122,8 @@ def run_backtest(
     print(f"   • Max Holding: {max_holding} days")
     print(f"   • Z-Score Entry: ±{zscore_entry}")
     print(f"   • Min Net Score: {min_net_score}")
+    print(f"   • Stop Loss SD: {STOP_LOSS_SD}")
+    print(f"   • Excluded Sectors: {EXCLUDED_SECTORS}")
     print(f"   • Include Costs: {'✅' if include_costs else '❌'}")
     if include_costs:
         print(f"   • Total Cost: {TOTAL_COST*100:.3f}% per trade")
@@ -160,6 +177,7 @@ def run_backtest(
 
                 entry_z = trade['entry_z']
                 
+                # Actual price-based PnL
                 price1_entry = trade['entry_price1']
                 price2_entry = trade['entry_price2']
                 price1_exit = s1.iloc[-1]
@@ -178,12 +196,15 @@ def run_backtest(
                 exit_reason = None
                 exit_z = current_z
 
+                # Exit: Z crosses zero
                 if (trade['entry_z'] > 0 and current_z <= 0) or (trade['entry_z'] < 0 and current_z >= 0):
                     exit_reason = "Z_TO_ZERO"
                     exit_z = 0
+                # Exit: Max holding period
                 elif trade['holding_days'] >= max_holding:
                     exit_reason = "MAX_HOLDING"
-                elif abs(current_z - entry_z) >= 2.0:
+                # 🔥 Exit: Stop loss (2.5 standard deviations against trade)
+                elif abs(current_z - entry_z) >= STOP_LOSS_SD:
                     exit_reason = "STOP_LOSS"
 
                 if exit_reason:
@@ -219,6 +240,15 @@ def run_backtest(
                 if pair_key in active_trades:
                     continue
 
+                # 🔥 Sector filter with excluded sectors
+                sector1 = get_sector(t1 + ".NS")
+                sector2 = get_sector(t2 + ".NS")
+                
+                # Skip excluded sectors
+                if sector1 in EXCLUDED_SECTORS or sector2 in EXCLUDED_SECTORS:
+                    filter_counts['Sector'] += 1
+                    continue
+
                 result, stage = analyzer.analyze_pair(t1, t2, close_subset, volume_subset)
                 filter_counts['Total'] += 1
                 
@@ -229,6 +259,7 @@ def run_backtest(
                     if stage in filter_counts:
                         filter_counts[stage] += 1
 
+        # Enter new trades
         for pair in qualified_pairs:
             pair_key = f"{pair['Ticker1']}_{pair['Ticker2']}"
             if pair_key in active_trades:
@@ -304,6 +335,7 @@ def run_backtest(
     profit_factor = gross_profit / gross_loss if gross_loss > 0 else float('inf')
     expectancy = avg_return
 
+    # Equity curve and drawdown
     df_trades = df_trades.sort_values('exit_date')
     df_trades['cumulative'] = df_trades['pnl'].cumsum()
     df_trades['running_max'] = df_trades['cumulative'].expanding().max()
