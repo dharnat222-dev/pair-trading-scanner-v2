@@ -1,10 +1,11 @@
 """
-Professional Pair Trading Backtester V17.2 - USING SCANNER ENGINE
+Professional Pair Trading Backtester V17.2 - WALK-FORWARD BACKTEST
 ===============================================================================
-- Uses scanner.py's analyze_pair_debug() as the SINGLE SOURCE OF TRUTH
-- True historical walk-forward (no future data leakage)
-- Tracks entries, exits, and performance metrics
-- Generates comprehensive Excel reports
+- Uses pair_engine.py as SINGLE SOURCE OF TRUTH (same as scanner.py)
+- TRUE walk-forward: every day scans all pairs using ONLY historical data up to that day
+- NO LOOK-AHEAD bias
+- Entry only when Entry_Status == "✅ ENTRY"
+- Tracks exits, P&L, and performance metrics
 """
 
 import pandas as pd
@@ -13,22 +14,22 @@ import yfinance as yf
 from datetime import datetime, timedelta
 import os
 import warnings
+from concurrent.futures import ThreadPoolExecutor, as_completed
 warnings.filterwarnings('ignore')
 
-# ==================== IMPORT FROM SCANNER ====================
+# ==================== IMPORT FROM PAIR ENGINE ====================
 try:
-    from scanner import (
-        TICKERS, STATIC_FNO_STOCKS, BAD_TICKERS,
-        fetch_data_individual, analyze_pair_debug,
+    from pair_engine import (
+        PairAnalyzer, STATIC_FNO_STOCKS, BAD_TICKERS,
         CORRELATION_THRESHOLD, COINTEGRATION_THRESHOLD,
         ZSCORE_ENTRY, MIN_NET_SCORE, ROLLING_WINDOW,
         ADF_THRESHOLD, BETA_MIN, BETA_MAX,
         VOLATILITY_THRESHOLD, LIQUIDITY_THRESHOLD,
         CORRELATION_DAYS
     )
-    print(f"📊 Using scanner's TICKERS list: {len(TICKERS)} stocks")
+    print(f"✅ Using pair_engine.py as source of truth")
 except ImportError:
-    print("❌ Cannot import from scanner. Please ensure scanner.py exists.")
+    print("❌ pair_engine.py not found. Please ensure pair_engine.py exists.")
     exit(1)
 
 # ==================== CONFIGURATION ====================
@@ -36,12 +37,49 @@ BACKTEST_YEARS = 2
 MAX_HOLDING_DAYS = 10
 DEBUG_MODE = True
 
+# ==================== TICKERS ====================
+def get_ticker_universe():
+    """Get tickers from pair_engine"""
+    try:
+        from pair_engine import get_ticker_universe
+        return get_ticker_universe()
+    except:
+        # Fallback
+        return [s for s in STATIC_FNO_STOCKS if s not in BAD_TICKERS]
+
+TICKERS = get_ticker_universe()
+print(f"📊 Total stocks loaded: {len(TICKERS)}")
+
+# ==================== DATA FETCHING ====================
+def fetch_historical_data(tickers, start_date, end_date):
+    """Fetch historical OHLC data for all tickers"""
+    print(f"📥 Downloading data from {start_date} to {end_date}...")
+    close_data = {}
+    volume_data = {}
+    total = len(tickers)
+    for i, ticker in enumerate(tickers, 1):
+        try:
+            stock = yf.Ticker(ticker)
+            hist = stock.history(start=start_date, end=end_date, interval="1d")
+            if not hist.empty and len(hist) > 50:
+                clean = ticker.replace('.NS', '')
+                close_data[clean] = hist['Close']
+                volume_data[clean] = hist['Volume']
+            if i % 20 == 0:
+                print(f"    Downloaded {i}/{total} stocks ({len(close_data)} successful)")
+        except:
+            continue
+    print(f"    ✅ Loaded {len(close_data)} stocks")
+    close_df = pd.DataFrame(close_data).dropna()
+    volume_df = pd.DataFrame(volume_data).dropna()
+    return close_df, volume_df
+
 # ==================== BACKTEST ENGINE ====================
 def run_backtest():
     print("=" * 80)
-    print("📊 PAIR TRADING BACKTESTER V17.2 - USING SCANNER ENGINE")
+    print("📊 PAIR TRADING BACKTESTER V17.2 - WALK-FORWARD")
     print("=" * 80)
-    print("📋 FILTERS (FROM SCANNER):")
+    print("📋 FILTERS (FROM PAIR ENGINE):")
     print(f"   • Sector filter: ON")
     print(f"   • Correlation ≥ {CORRELATION_THRESHOLD}")
     print(f"   • Rolling Correlation ≥ 0.50")
@@ -58,98 +96,37 @@ def run_backtest():
     end_date = datetime.now()
     start_date = end_date - timedelta(days=365*BACKTEST_YEARS)
 
-    # Fetch data using scanner's function
-    print(f"\n📥 Fetching data from {start_date.strftime('%Y-%m-%d')} to {end_date.strftime('%Y-%m-%d')}...")
-    close_df, volume_df = fetch_data_individual(
-        TICKERS,
-        start_date.strftime("%Y-%m-%d"),
-        end_date.strftime("%Y-%m-%d")
-    )
+    # Fetch data
+    close_df, volume_df = fetch_historical_data(TICKERS, start_date.strftime("%Y-%m-%d"), end_date.strftime("%Y-%m-%d"))
     if close_df.empty:
         print("❌ No data available")
         return
 
     tickers = list(close_df.columns)
     print(f"\n✅ Loaded {len(tickers)} stocks")
+    print(f"📅 Testing period: {close_df.index[0].strftime('%Y-%m-%d')} to {close_df.index[-1].strftime('%Y-%m-%d')} ({len(close_df)} days)")
 
-    pairs = [(tickers[i], tickers[j]) for i in range(len(tickers)) for j in range(i+1, len(tickers))]
-    total_pairs = len(pairs)
-    print(f"\n🔍 Testing {total_pairs:,} pairs over {len(close_df)} days...")
-
-    # ===== PRE-FILTER: Find qualified pairs using scanner's analyze_pair_debug =====
-    print(f"\n📊 Pre-filtering pairs using scanner engine...")
-    stable_pairs = []
-    counts = {
-        'Sector': 0, 'Length': 0, 'Correlation': 0, 'RollCorr': 0,
-        'Cointegration': 0, 'Beta': 0, 'ADF': 0, 'Volatility': 0,
-        'Liquidity': 0, 'NetScore': 0, 'Passed': 0
-    }
-
-    for i, (t1, t2) in enumerate(pairs):
-        if (i+1) % 1000 == 0:
-            print(f"    Processed {i+1}/{total_pairs} pairs")
-        
-        # Use scanner's analyze_pair_debug
-        result, stage = analyze_pair_debug(t1, t2, close_df, volume_df)
-        
-        if result is not None and result['Entry_Status'] == '✅ ENTRY':
-            counts['Passed'] += 1
-            stable_pairs.append({
-                'ticker1': t1,
-                'ticker2': t2,
-                'zscore': result['Z_Score'],
-                'net_score': result['Net_Score'],
-                'beta': result['Beta'],
-                'spread': result['Spread'],
-                'rolling_mean': result['Rolling_Mean'],
-                'rolling_std': result['Rolling_Std'],
-                'correlation': result['Correlation'],
-                'coint_pvalue': result['Cointegration_PValue'],
-                'hurst': result['Hurst'],
-                'cadf_confidence': result['CADF_Confidence']
-            })
-        else:
-            if stage in counts:
-                counts[stage] += 1
-            else:
-                counts['Length'] += 1
-
-    if DEBUG_MODE:
-        print("\n" + "="*60)
-        print("📊 FILTER-WISE PAIR COUNT REPORT:")
-        print("="*60)
-        print(f"🔄 Total pairs tested              : {total_pairs:,}")
-        print(f"❌ Failed at Sector                : {counts['Sector']:,}")
-        print(f"❌ Failed at Length/Data           : {counts['Length']:,}")
-        print(f"❌ Failed at Correlation (≥{CORRELATION_THRESHOLD})   : {counts['Correlation']:,}")
-        print(f"❌ Failed at Rolling Corr (≥0.50)  : {counts['RollCorr']:,}")
-        print(f"❌ Failed at Cointegration (p≤{COINTEGRATION_THRESHOLD}): {counts['Cointegration']:,}")
-        print(f"❌ Failed at Beta (0.5-1.5)        : {counts['Beta']:,}")
-        print(f"❌ Failed at ADF (p≤0.10)          : {counts['ADF']:,}")
-        print(f"❌ Failed at Volatility (≤0.60)    : {counts['Volatility']:,}")
-        print(f"❌ Failed at Liquidity (≥50k)      : {counts['Liquidity']:,}")
-        print(f"❌ Failed at Net Score (≥{MIN_NET_SCORE})   : {counts['NetScore']:,}")
-        print("-" * 60)
-        print(f"✅ QUALIFIED PAIRS                  : {counts['Passed']:,}")
-        print("="*60)
-
-    print(f"✅ Qualified pairs: {len(stable_pairs)}")
-
-    if not stable_pairs:
-        print("❌ No qualified pairs found. Exiting.")
-        return
+    total_pairs = len(tickers) * (len(tickers) - 1) // 2
+    print(f"🔍 Scanning {total_pairs:,} pairs daily...")
 
     # ===== WALK-FORWARD BACKTEST =====
-    print(f"\n📈 Running walk-forward backtest...")
+    analyzer = PairAnalyzer()
     trades = []
     active_trades = {}
+    filter_counts = {
+        'Sector': 0, 'Length': 0, 'Correlation': 0, 'RollCorr': 0,
+        'Cointegration': 0, 'Beta': 0, 'ADF': 0, 'Volatility': 0,
+        'Liquidity': 0, 'NetScore': 0, 'Passed': 0, 'Total': 0
+    }
 
-    for date_idx in range(len(close_df)):
+    start_backtest_idx = 365  # Skip first year for data sufficiency
+
+    for date_idx in range(start_backtest_idx, len(close_df)):
         current_date = close_df.index[date_idx]
         if date_idx % 30 == 0:
             print(f"    Processing {current_date.strftime('%Y-%m-%d')} ({date_idx}/{len(close_df)})")
 
-        # Check exits
+        # ----- EXIT CHECKS -----
         expired_trades = []
         for trade_id, trade in active_trades.items():
             trade['holding_days'] += 1
@@ -171,16 +148,22 @@ def run_backtest():
                     pnl = (entry_z - current_z) / abs(entry_z) * 100
 
                 exit_reason = None
+                exit_z = current_z
+
+                # Exit: Z crosses zero
                 if (trade['entry_z'] > 0 and current_z <= 0) or (trade['entry_z'] < 0 and current_z >= 0):
                     exit_reason = "Z_TO_ZERO"
+                    exit_z = 0
+                # Exit: Max holding period
                 elif trade['holding_days'] >= MAX_HOLDING_DAYS:
                     exit_reason = "MAX_HOLDING"
+                # Exit: Stop loss (2 standard deviations against trade)
                 elif abs(current_z - entry_z) >= 2.0:
                     exit_reason = "STOP_LOSS"
 
                 if exit_reason:
                     trade['exit_date'] = current_date
-                    trade['exit_z'] = current_z
+                    trade['exit_z'] = exit_z
                     trade['pnl'] = pnl
                     trade['exit_reason'] = exit_reason
                     expired_trades.append(trade_id)
@@ -196,71 +179,62 @@ def run_backtest():
         for trade_id in expired_trades:
             del active_trades[trade_id]
 
-        # Check entries
-        for pair in stable_pairs:
-            pair_key = f"{pair['ticker1']}_{pair['ticker2']}"
+        # ----- ENTRY SCAN (USING PAIR ENGINE, NO LOOK-AHEAD) -----
+        # Get data up to current date only
+        close_subset = close_df.iloc[:date_idx+1]
+        volume_subset = volume_df.iloc[:date_idx+1]
+        
+        # Scan all pairs
+        qualified_pairs = []
+        for i in range(len(tickers)):
+            for j in range(i+1, len(tickers)):
+                t1 = tickers[i]
+                t2 = tickers[j]
+                pair_key = f"{t1}_{t2}"
+                if pair_key in active_trades:
+                    continue
+
+                # Use pair_engine's analyze_pair with date_idx
+                result, stage = analyzer.analyze_pair(t1, t2, close_subset, volume_subset)
+                filter_counts['Total'] += 1
+                
+                # Only ENTRY status (not WAIT)
+                if result is not None and result['Entry_Status'] == "✅ ENTRY":
+                    filter_counts['Passed'] += 1
+                    qualified_pairs.append(result)
+                else:
+                    if stage in filter_counts:
+                        filter_counts[stage] += 1
+
+        # Enter new trades
+        for pair in qualified_pairs:
+            pair_key = f"{pair['Ticker1']}_{pair['Ticker2']}"
             if pair_key in active_trades:
                 continue
 
-            try:
-                t1 = pair['ticker1']
-                t2 = pair['ticker2']
-                s1 = close_df[t1].iloc[:date_idx+1]
-                s2 = close_df[t2].iloc[:date_idx+1]
+            zscore = pair['Z_Score']
+            action = 'SELL_SPREAD' if zscore > 0 else 'BUY_SPREAD'
+            
+            trade = {
+                'ticker1': pair['Ticker1'],
+                'ticker2': pair['Ticker2'],
+                'entry_date': current_date,
+                'entry_z': zscore,
+                'entry_spread': pair['Rolling_Mean'],
+                'entry_std': pair['Rolling_Std'],
+                'beta': pair['Beta'],
+                'action': action,
+                'correlation': pair['Correlation'],
+                'net_score': pair['Net_Score'],
+                'holding_days': 0,
+                'exit_date': None,
+                'exit_z': None,
+                'pnl': None,
+                'exit_reason': None
+            }
+            active_trades[pair_key] = trade
 
-                if len(s1) < ROLLING_WINDOW or len(s2) < ROLLING_WINDOW:
-                    continue
-
-                ret1 = s1.pct_change().dropna().tail(CORRELATION_DAYS)
-                ret2 = s2.pct_change().dropna().tail(CORRELATION_DAYS)
-                if len(ret1) < 30:
-                    continue
-                corr = ret1.corr(ret2)
-                if pd.isna(corr) or abs(corr) < CORRELATION_THRESHOLD:
-                    continue
-
-                try:
-                    X = sm.add_constant(s1)
-                    model = sm.OLS(s2, X).fit()
-                    beta = model.params.iloc[1] if len(model.params) > 1 else 1.0
-                except:
-                    beta, _ = np.polyfit(s1.values, s2.values, 1)
-
-                spread = s1 - beta * s2
-                rolling_mean = spread.rolling(window=ROLLING_WINDOW).mean()
-                rolling_std = spread.rolling(window=ROLLING_WINDOW).std()
-                last_spread = spread.iloc[-1]
-                last_mean = rolling_mean.iloc[-1]
-                last_std = rolling_std.iloc[-1]
-                if pd.isna(last_mean) or pd.isna(last_std) or last_std == 0:
-                    continue
-                zscore = (last_spread - last_mean) / last_std
-                abs_z = abs(zscore)
-
-                if abs_z >= ZSCORE_ENTRY:
-                    action = 'SELL_SPREAD' if zscore > 0 else 'BUY_SPREAD'
-                    trade = {
-                        'ticker1': t1,
-                        'ticker2': t2,
-                        'entry_date': current_date,
-                        'entry_z': zscore,
-                        'entry_spread': last_spread,
-                        'entry_std': last_std,
-                        'beta': beta,
-                        'action': action,
-                        'correlation': corr,
-                        'net_score': pair['net_score'],
-                        'holding_days': 0,
-                        'exit_date': None,
-                        'exit_z': None,
-                        'pnl': None,
-                        'exit_reason': None
-                    }
-                    active_trades[pair_key] = trade
-            except:
-                continue
-
-    # Close remaining
+    # Close remaining trades
     for trade in active_trades.values():
         trade['exit_date'] = close_df.index[-1]
         trade['exit_z'] = trade['entry_z']
@@ -268,7 +242,7 @@ def run_backtest():
         trade['exit_reason'] = "END_OF_BACKTEST"
         trades.append(trade)
 
-    # ===== ANALYZE RESULTS =====
+    # ===== CALCULATE METRICS =====
     print(f"\n📊 Analyzing {len(trades)} trades...")
 
     if not trades:
@@ -276,20 +250,23 @@ def run_backtest():
         return
 
     df_trades = pd.DataFrame(trades)
-    winning = df_trades[df_trades['pnl'] > 0]
-    losing = df_trades[df_trades['pnl'] < 0]
-    total = len(df_trades)
-    wins = len(winning)
-    losses = len(losing)
-    win_rate = wins / total * 100 if total > 0 else 0
+
+    winning_trades = df_trades[df_trades['pnl'] > 0]
+    losing_trades = df_trades[df_trades['pnl'] < 0]
+    total_trades = len(df_trades)
+    wins = len(winning_trades)
+    losses = len(losing_trades)
+    win_rate = wins / total_trades * 100 if total_trades > 0 else 0
 
     avg_return = df_trades['pnl'].mean()
-    avg_win = winning['pnl'].mean() if wins > 0 else 0
-    avg_loss = losing['pnl'].mean() if losses > 0 else 0
-    avg_holding = df_trades['holding_days'].mean()
+    avg_win = winning_trades['pnl'].mean() if wins > 0 else 0
+    avg_loss = losing_trades['pnl'].mean() if losses > 0 else 0
+    largest_winner = winning_trades['pnl'].max() if wins > 0 else 0
+    largest_loser = losing_trades['pnl'].min() if losses > 0 else 0
+    avg_holding_days = df_trades['holding_days'].mean()
 
-    gross_profit = winning['pnl'].sum() if wins > 0 else 0
-    gross_loss = abs(losing['pnl'].sum()) if losses > 0 else 0
+    gross_profit = winning_trades['pnl'].sum() if wins > 0 else 0
+    gross_loss = abs(losing_trades['pnl'].sum()) if losses > 0 else 0
     profit_factor = gross_profit / gross_loss if gross_loss > 0 else float('inf')
     expectancy = avg_return
 
@@ -304,45 +281,84 @@ def run_backtest():
     avg_z_entry = df_trades['entry_z'].mean()
     avg_z_exit = df_trades['exit_z'].mean()
 
-    # ===== SAVE =====
+    # ===== DEBUG REPORT =====
+    if DEBUG_MODE:
+        print("\n" + "="*60)
+        print("📊 FILTER-WISE PAIR COUNT REPORT (TOTAL SCANS):")
+        print("="*60)
+        total_scans = filter_counts['Total']
+        print(f"🔄 Total scans                   : {total_scans:,}")
+        print(f"❌ Failed at Sector              : {filter_counts['Sector']:,}")
+        print(f"❌ Failed at Length/Data         : {filter_counts['Length']:,}")
+        print(f"❌ Failed at Correlation (≥{CORRELATION_THRESHOLD})   : {filter_counts['Correlation']:,}")
+        print(f"❌ Failed at Rolling Corr (≥0.50): {filter_counts['RollCorr']:,}")
+        print(f"❌ Failed at Cointegration (p≤{COINTEGRATION_THRESHOLD}): {filter_counts['Cointegration']:,}")
+        print(f"❌ Failed at Beta (0.5-1.5)      : {filter_counts['Beta']:,}")
+        print(f"❌ Failed at ADF (p≤0.10)        : {filter_counts['ADF']:,}")
+        print(f"❌ Failed at Volatility (≤0.60)  : {filter_counts['Volatility']:,}")
+        print(f"❌ Failed at Liquidity (≥50k)    : {filter_counts['Liquidity']:,}")
+        print(f"❌ Failed at Net Score (≥{MIN_NET_SCORE}): {filter_counts['NetScore']:,}")
+        print("-" * 60)
+        print(f"✅ QUALIFIED PAIRS                : {filter_counts['Passed']:,}")
+        print("="*60)
+
+        filter_counts_agg = {
+            'Sector': filter_counts['Sector'],
+            'Correlation': filter_counts['Correlation'],
+            'Rolling Corr': filter_counts['RollCorr'],
+            'Cointegration': filter_counts['Cointegration'],
+            'Beta': filter_counts['Beta'],
+            'ADF': filter_counts['ADF'],
+            'Volatility': filter_counts['Volatility'],
+            'Liquidity': filter_counts['Liquidity'],
+            'NetScore': filter_counts['NetScore']
+        }
+        if any(v > 0 for v in filter_counts_agg.values()):
+            max_filter = max(filter_counts_agg, key=filter_counts_agg.get)
+            print(f"\n💡 🚨 MOST AGGRESSIVE FILTER: '{max_filter}' (killed {filter_counts_agg[max_filter]:,} scans)")
+        print("="*60 + "\n")
+
+    # ===== SAVE RESULTS =====
     output_dir = "output"
     os.makedirs(output_dir, exist_ok=True)
 
     df_trades.to_excel(f"{output_dir}/trade_log.xlsx", index=False)
-    print(f"    ✓ trade_log.xlsx ({total} trades)")
+    print(f"    ✓ trade_log.xlsx ({total_trades} trades)")
 
     results_df = pd.DataFrame({
         'Metric': [
             'Total Trades', 'Winning Trades', 'Losing Trades', 'Win Rate (%)',
             'Average Return (%)', 'Average Win (%)', 'Average Loss (%)',
             'Average Holding Days', 'Maximum Drawdown (%)', 'Profit Factor',
-            'Sharpe Ratio', 'Expectancy (%)', 'Average Z Entry', 'Average Z Exit'
+            'Sharpe Ratio', 'Expectancy (%)', 'Average Z Entry', 'Average Z Exit',
+            'Largest Winner (%)', 'Largest Loser (%)'
         ],
         'Value': [
-            total, wins, losses, round(win_rate, 2),
+            total_trades, wins, losses, round(win_rate, 2),
             round(avg_return, 2), round(avg_win, 2), round(avg_loss, 2),
-            round(avg_holding, 2), round(max_drawdown, 2),
+            round(avg_holding_days, 2), round(max_drawdown, 2),
             round(profit_factor, 2), round(sharpe, 2), round(expectancy, 2),
-            round(avg_z_entry, 2), round(avg_z_exit, 2)
+            round(avg_z_entry, 2), round(avg_z_exit, 2),
+            round(largest_winner, 2), round(largest_loser, 2)
         ]
     })
     results_df.to_excel(f"{output_dir}/backtest_results.xlsx", index=False)
     print(f"    ✓ backtest_results.xlsx")
 
-    pair_perf = df_trades.groupby(['ticker1', 'ticker2']).agg({
+    pair_performance = df_trades.groupby(['ticker1', 'ticker2']).agg({
         'pnl': ['count', 'sum', 'mean'],
         'holding_days': 'mean'
     }).round(2)
-    pair_perf.columns = ['Trades', 'Total_PnL', 'Avg_PnL', 'Avg_Holding']
-    pair_perf = pair_perf.sort_values('Total_PnL', ascending=False).head(10)
-    pair_perf.to_excel(f"{output_dir}/backtest_summary.xlsx")
+    pair_performance.columns = ['Trades', 'Total_PnL', 'Avg_PnL', 'Avg_Holding']
+    pair_performance = pair_performance.sort_values('Total_PnL', ascending=False).head(10)
+    pair_performance.to_excel(f"{output_dir}/backtest_summary.xlsx")
     print(f"    ✓ backtest_summary.xlsx")
 
-    # ===== SUMMARY =====
+    # ===== CONSOLE SUMMARY =====
     print("\n" + "=" * 80)
     print("📈 BACKTEST COMPLETE!")
     print("=" * 80)
-    print(f"    Trades Taken: {total}")
+    print(f"    Total Trades: {total_trades}")
     print(f"    Winning Trades: {wins}")
     print(f"    Losing Trades: {losses}")
     print(f"    Win Rate: {win_rate:.2f}%")
@@ -350,12 +366,12 @@ def run_backtest():
     print(f"    Profit Factor: {profit_factor:.2f}")
     print(f"    Sharpe Ratio: {sharpe:.2f}")
     print(f"    Max Drawdown: {max_drawdown:.2f}%")
-    print(f"    Avg Holding Days: {avg_holding:.2f}")
+    print(f"    Avg Holding Days: {avg_holding_days:.2f}")
     print("=" * 80)
 
-    if not pair_perf.empty:
+    if not pair_performance.empty:
         print("\n📈 TOP 10 PERFORMING PAIRS:")
-        print(pair_perf.to_string())
+        print(pair_performance.to_string())
     print("=" * 80)
 
 if __name__ == "__main__":
