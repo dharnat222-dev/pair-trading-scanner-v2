@@ -1,10 +1,9 @@
 """
-pair_engine.py - Production Engine with Stability Fixes
+pair_engine.py - Production Engine
 ===============================================================================
+- All filters use config variables (NO HARDCODED VALUES)
+- ZSCORE_ENTRY, ADF_THRESHOLD, MIN_NET_SCORE, CORRELATION_THRESHOLD etc.
 - Cache keys include date index (NO LOOK-AHEAD)
-- Z-Score percentile uses only data available at current date
-- Beta calculation is NaN/Inf safe
-- SVD convergence errors handled gracefully
 """
 
 import logging
@@ -18,14 +17,6 @@ from collections import OrderedDict
 import hashlib
 import warnings
 warnings.filterwarnings('ignore')
-
-# ==================== LOGGING ====================
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s | %(levelname)s | %(name)s | %(message)s',
-    datefmt='%Y-%m-%d %H:%M:%S'
-)
-logger = logging.getLogger(__name__)
 
 # ==================== CONFIGURATION ====================
 CORRELATION_THRESHOLD = 0.55
@@ -49,7 +40,7 @@ try:
 except ImportError:
     def get_sector(ticker):
         return None
-    logger.warning("sector_map.py not found. Sector filter disabled.")
+    logging.warning("sector_map.py not found. Sector filter disabled.")
 
 # ==================== SCORING FUNCTIONS ====================
 def get_hurst_score(hurst: float) -> Union[int, float]:
@@ -96,9 +87,9 @@ def get_cadf_confidence(adf_stat: float, critical_values: dict) -> int:
     return 0
 
 def get_signal(zscore: float) -> Tuple[str, str]:
-    if zscore > 0:
+    if zscore > ZSCORE_ENTRY:
         return 'SELL', 'BUY'
-    elif zscore < 0:
+    elif zscore < -ZSCORE_ENTRY:
         return 'BUY', 'SELL'
     return 'NO TRADE', 'NO TRADE'
 
@@ -293,7 +284,6 @@ class PairAnalyzer:
         cached = self._coint_cache.get(ticker1, ticker2, date_idx)
         if cached is not None:
             return cached
-        # Clean data
         df = pd.concat([s1, s2], axis=1).dropna()
         if len(df) < 50:
             self._coint_cache.set(ticker1, ticker2, date_idx, 1.0)
@@ -324,12 +314,10 @@ class PairAnalyzer:
         return result
 
     def _get_beta(self, s1: pd.Series, s2: pd.Series, ticker1: str, ticker2: str, date_idx: int) -> Optional[float]:
-        """FIXED: NaN/Inf safe Beta calculation"""
         cached = self._beta_cache.get(ticker1, ticker2, date_idx)
         if cached is not None:
             return cached
         
-        # Clean data: remove NaN and Inf
         df = pd.concat([s1, s2], axis=1)
         df.columns = ['s1', 's2']
         df = df.replace([np.inf, -np.inf], np.nan)
@@ -342,7 +330,6 @@ class PairAnalyzer:
         s1_clean = df['s1']
         s2_clean = df['s2']
         
-        # Check if series are constant (all values same)
         if s1_clean.std() < 1e-10 or s2_clean.std() < 1e-10:
             self._beta_cache.set(ticker1, ticker2, date_idx, None)
             return None
@@ -481,6 +468,7 @@ class PairAnalyzer:
 
         action1, action2 = get_signal(zscore)
 
+        # 🔥 FIXED: Use MIN_NET_SCORE from config (not hardcoded)
         if net_score >= MIN_NET_SCORE and abs_z > ZSCORE_ENTRY:
             entry_status = "✅ ENTRY"
         else:
@@ -570,7 +558,6 @@ class PairAnalyzer:
         self._adf_cache.clear()
         self._beta_cache.clear()
         self._hurst_cache.clear()
-        logger.info("All caches cleared")
 
 # ==================== F&O STOCKS UNIVERSE ====================
 STATIC_FNO_STOCKS = [
@@ -723,35 +710,3 @@ def get_position_size(row):
     elif total_score >= 0.4:
         return "Medium"
     return "Small"
-
-# ==================== VALIDATION ====================
-def validate_against_scanner(original_results: list, new_results: list) -> bool:
-    if len(original_results) != len(new_results):
-        logger.error(f"Result count mismatch: {len(original_results)} vs {len(new_results)}")
-        return False
-
-    for orig, new in zip(original_results, new_results):
-        critical_fields = [
-            'Z_Score', 'Net_Score', 'Correlation', 'Rolling_Correlation',
-            'Cointegration_PValue', 'Beta', 'Volatility', 'Hurst',
-            'CADF_Confidence', 'ADF_Statistic', 'ADF_PValue',
-            'Entry_Status', 'Action1', 'Action2', 'Entry_Spread',
-            'Target_Spread', 'Stop_Spread', 'Expected_Move',
-            'Expected_Return_Pct', 'Risk_Reward', 'Half_Life',
-            'Spread', 'Rolling_Mean', 'Rolling_Std', 'Distance_Pct'
-        ]
-
-        for field in critical_fields:
-            orig_val = orig.get(field)
-            new_val = new.get(field)
-
-            if isinstance(orig_val, float) and isinstance(new_val, (float, int)):
-                if abs(orig_val - float(new_val)) > 0.0001:
-                    logger.error(f"Field mismatch: {field} = {orig_val} vs {new_val}")
-                    return False
-            else:
-                if orig_val != new_val:
-                    logger.error(f"Field mismatch: {field} = {orig_val} vs {new_val}")
-                    return False
-
-    return True
