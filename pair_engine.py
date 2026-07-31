@@ -1,9 +1,10 @@
 """
-pair_engine.py - Production Engine
+pair_engine.py - Production Engine (Rolling Correlation OFF)
 ===============================================================================
-- All filters use config variables (NO HARDCODED VALUES)
-- ZSCORE_ENTRY = 3.0 (Entry requires |Z| >= 3.0)
-- ADF_THRESHOLD = 1.0 (ADF never fails)
+- All filters use config variables
+- ZSCORE_ENTRY = 3.0
+- ADF_THRESHOLD = 0.10 (ON)
+- Rolling Correlation DISABLED
 - Cache keys include date index (NO LOOK-AHEAD)
 """
 
@@ -22,11 +23,11 @@ warnings.filterwarnings('ignore')
 # ==================== CONFIGURATION ====================
 CORRELATION_THRESHOLD = 0.55
 COINTEGRATION_THRESHOLD = 0.15
-ZSCORE_ENTRY = 3.0          # 🔥 Z=3.0
-ZSCORE_THRESHOLD = 3.0      # 🔥 Z=3.0
+ZSCORE_ENTRY = 3.0
+ZSCORE_THRESHOLD = 3.0
 MIN_NET_SCORE = 3
 ROLLING_WINDOW = 30
-ADF_THRESHOLD = 0.10        # 🔥 ADF never fails (1.0)
+ADF_THRESHOLD = 0.10
 BETA_MIN = 0.50
 BETA_MAX = 1.50
 VOLATILITY_THRESHOLD = 0.60
@@ -397,25 +398,30 @@ class PairAnalyzer:
             self._stats['filter_counts']['Length'] += 1
             return None, 'Length'
 
+        # ----- FILTER 2: Correlation -----
         corr = ret1_last.corr(ret2_last)
         if pd.isna(corr) or abs(corr) < CORRELATION_THRESHOLD:
             self._stats['filter_counts']['Correlation'] += 1
             return None, 'Correlation'
 
-        rolling_corr = ret1_last.rolling(window=ROLLING_WINDOW).corr(ret2_last)
-        if len(rolling_corr) == 0:
-            self._stats['filter_counts']['RollCorr'] += 1
-            return None, 'RollCorr'
-        rolling_corr_last = rolling_corr.iloc[-1]
-        if pd.isna(rolling_corr_last) or abs(rolling_corr_last) < 0.5:
-            self._stats['filter_counts']['RollCorr'] += 1
-            return None, 'RollCorr'
+        # ===== FILTER 3: Rolling Correlation (DISABLED) =====
+        rolling_corr_last = 0.5  # Dummy value
+        # rolling_corr = ret1_last.rolling(window=ROLLING_WINDOW).corr(ret2_last)
+        # if len(rolling_corr) == 0:
+        #     self._stats['filter_counts']['RollCorr'] += 1
+        #     return None, 'RollCorr'
+        # rolling_corr_last = rolling_corr.iloc[-1]
+        # if pd.isna(rolling_corr_last) or abs(rolling_corr_last) < 0.5:
+        #     self._stats['filter_counts']['RollCorr'] += 1
+        #     return None, 'RollCorr'
 
+        # ----- FILTER 4: Cointegration -----
         coint_p = self._get_coint(s1, s2, ticker1, ticker2, date_idx or 0)
         if coint_p > COINTEGRATION_THRESHOLD:
             self._stats['filter_counts']['Cointegration'] += 1
             return None, 'Cointegration'
 
+        # ----- FILTER 5: Beta -----
         beta = self._get_beta(s1, s2, ticker1, ticker2, date_idx or 0)
         if beta is None:
             self._stats['filter_counts']['Beta'] += 1
@@ -424,19 +430,21 @@ class PairAnalyzer:
             self._stats['filter_counts']['Beta'] += 1
             return None, 'Beta'
 
+        # ----- FILTER 6: ADF / CADF -----
         spread = s1 - beta * s2
         adf_stat, adf_pvalue, critical_values = self._get_adf(spread, ticker1, ticker2, date_idx or 0)
-        # 🔥 ADF threshold is now 1.0, so it never fails
         if adf_pvalue > ADF_THRESHOLD:
             self._stats['filter_counts']['ADF'] += 1
             return None, 'ADF'
         cadf_confidence = get_cadf_confidence(adf_stat, critical_values)
 
+        # ----- FILTER 7: Volatility -----
         annualized_vol = ret1.std() * np.sqrt(252)
         if annualized_vol > VOLATILITY_THRESHOLD:
             self._stats['filter_counts']['Volatility'] += 1
             return None, 'Volatility'
 
+        # ----- FILTER 8: Liquidity -----
         try:
             vol1_mean = vol1.tail(20).mean()
             vol2_mean = vol2.tail(20).mean()
@@ -447,6 +455,7 @@ class PairAnalyzer:
             self._stats['filter_counts']['Liquidity'] += 1
             return None, 'Liquidity'
 
+        # ----- FINAL STATS -----
         if len(spread) < ROLLING_WINDOW:
             self._stats['filter_counts']['Length'] += 1
             return None, 'Length'
@@ -470,7 +479,6 @@ class PairAnalyzer:
 
         action1, action2 = get_signal(zscore)
 
-        # 🔥 ZSCORE_ENTRY = 3.0, so entry only when |Z| >= 3.0
         if net_score >= MIN_NET_SCORE and abs_z > ZSCORE_ENTRY:
             entry_status = "✅ ENTRY"
         else:
@@ -633,82 +641,4 @@ def get_mean_reversion_probability(row):
         return 50.0
 
 def get_mean_reversion_rating(row):
-    half_life = row.get('Half_Life', 60)
-    hurst = row.get('Hurst', 0.5)
-    corr = abs(row.get('Correlation', 0.7))
-    net_score = row.get('Net_Score', 0)
-
-    score = 0
-    if hurst < 0.5:
-        score += 4
-    else:
-        score += 1
-    cadf_conf = row.get('CADF_Confidence', 0)
-    if cadf_conf >= 99:
-        score += 4
-    elif cadf_conf >= 95:
-        score += 3
-    elif cadf_conf >= 90:
-        score += 2
-    else:
-        score += 1
-    if corr >= 0.80:
-        score += 4
-    elif corr >= 0.70:
-        score += 3
-    else:
-        score += 1
-    if net_score >= 5:
-        score += 4
-    elif net_score >= 4:
-        score += 3
-    elif net_score >= 3:
-        score += 2
-    else:
-        score += 1
-
-    if score >= 14:
-        return "Excellent"
-    elif score >= 11:
-        return "Good"
-    elif score >= 8:
-        return "Average"
-    return "Poor"
-
-def get_trade_quality(row):
-    net_score = row.get('Net_Score', 0)
-    mr_prob = row.get('MeanReversion_Prob', 50)
-    z_score = abs(row.get('Z_Score', 0))
-
-    if net_score >= 5:
-        net_quality = 100
-    elif net_score >= 4:
-        net_quality = 80
-    elif net_score >= 3:
-        net_quality = 60
-    else:
-        net_quality = 30
-
-    z_quality = min(z_score / ZSCORE_ENTRY, 1.0) * 100
-    combined = (0.5 * net_quality + 0.3 * mr_prob + 0.2 * z_quality)
-
-    if combined >= 85:
-        return "A+"
-    elif combined >= 75:
-        return "A"
-    elif combined >= 65:
-        return "B+"
-    elif combined >= 55:
-        return "B"
-    return "C"
-
-def get_position_size(row):
-    vol_score = 1 - min(row['Volatility'] / 0.4, 1)
-    liq_score = min(row['Avg_Volume_1'] / 10000000, 1)
-    beta_score = 1 - min(abs(row['Beta'] - 1) / 0.2, 1)
-    total_score = (0.4 * vol_score + 0.4 * liq_score + 0.2 * beta_score)
-    if total_score >= 0.7:
-        return "Large"
-    elif total_score >= 0.4:
-        return "Medium"
-    return "Small"
+    half_life = row.get('
