@@ -1,12 +1,12 @@
 """
-pair_engine.py - Production Engine (Sector Filter OFF)
+pair_engine.py - Production Engine (Z=2.0)
 ===============================================================================
 - All filters use config variables
-- ZSCORE_ENTRY = 3.0
+- ZSCORE_ENTRY = 2.0 (Entry requires |Z| >= 2.0)
 - ADF_THRESHOLD = 0.10 (ON)
 - Rolling Correlation ENABLED
 - Beta Filter ENABLED
-- Sector Filter DISABLED
+- Sector Filter ENABLED
 - Cache keys include date index (NO LOOK-AHEAD)
 """
 
@@ -25,8 +25,8 @@ warnings.filterwarnings('ignore')
 # ==================== CONFIGURATION ====================
 CORRELATION_THRESHOLD = 0.55
 COINTEGRATION_THRESHOLD = 0.15
-ZSCORE_ENTRY = 3.0
-ZSCORE_THRESHOLD = 3.0
+ZSCORE_ENTRY = 2.0          # 🔥 Z=2.0
+ZSCORE_THRESHOLD = 2.0      # 🔥 Z=2.0
 MIN_NET_SCORE = 3
 ROLLING_WINDOW = 30
 ADF_THRESHOLD = 0.10
@@ -367,14 +367,12 @@ class PairAnalyzer:
     def analyze_pair(self, ticker1: str, ticker2: str, close_prices: pd.DataFrame, 
                      volume_data: pd.DataFrame, date_idx: Optional[int] = None) -> Tuple[Optional[dict], Optional[str]]:
         
-        # ===== FILTER 0: SECTOR (DISABLED) =====
-        # sector1 = self._get_sector(ticker1 + ".NS")
-        # sector2 = self._get_sector(ticker2 + ".NS")
-        # if sector1 is None or sector2 is None or sector1 != sector2:
-        #     self._stats['filter_counts']['Sector'] += 1
-        #     return None, "Sector"
-        sector1 = "DUMMY"
-        sector2 = "DUMMY"
+        # ----- FILTER 0: SECTOR (ENABLED) -----
+        sector1 = self._get_sector(ticker1 + ".NS")
+        sector2 = self._get_sector(ticker2 + ".NS")
+        if sector1 is None or sector2 is None or sector1 != sector2:
+            self._stats['filter_counts']['Sector'] += 1
+            return None, "Sector"
 
         if date_idx is not None:
             s1 = close_prices[ticker1].iloc[:date_idx+1]
@@ -409,7 +407,7 @@ class PairAnalyzer:
             self._stats['filter_counts']['Correlation'] += 1
             return None, 'Correlation'
 
-        # ----- FILTER 3: Rolling Correlation (ENABLED) -----
+        # ----- FILTER 3: Rolling Correlation -----
         rolling_corr = ret1_last.rolling(window=ROLLING_WINDOW).corr(ret2_last)
         if len(rolling_corr) == 0:
             self._stats['filter_counts']['RollCorr'] += 1
@@ -483,6 +481,7 @@ class PairAnalyzer:
 
         action1, action2 = get_signal(zscore)
 
+        # 🔥 ZSCORE_ENTRY = 2.0
         if net_score >= MIN_NET_SCORE and abs_z > ZSCORE_ENTRY:
             entry_status = "✅ ENTRY"
         else:
