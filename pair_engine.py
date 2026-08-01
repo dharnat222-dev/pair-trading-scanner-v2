@@ -1,12 +1,11 @@
 """
-pair_engine.py - Production Engine (Sector Filter OFF)
+pair_engine.py - Future Contracts Engine
 ===============================================================================
-- All filters use config variables
+- Designed for NSE Future Contracts
+- Uses Future-specific filters
 - ZSCORE_ENTRY = 2.0
-- ADF_THRESHOLD = 0.10 (ON)
-- Rolling Correlation ENABLED
-- Beta Filter ENABLED
-- Sector Filter DISABLED
+- Sector Filter ON
+- All statistical calculations optimized for Futures data
 - Cache keys include date index (NO LOOK-AHEAD)
 """
 
@@ -367,14 +366,12 @@ class PairAnalyzer:
     def analyze_pair(self, ticker1: str, ticker2: str, close_prices: pd.DataFrame, 
                      volume_data: pd.DataFrame, date_idx: Optional[int] = None) -> Tuple[Optional[dict], Optional[str]]:
         
-        # ===== FILTER 0: SECTOR (DISABLED) =====
-        # sector1 = self._get_sector(ticker1 + ".NS")
-        # sector2 = self._get_sector(ticker2 + ".NS")
-        # if sector1 is None or sector2 is None or sector1 != sector2:
-        #     self._stats['filter_counts']['Sector'] += 1
-        #     return None, "Sector"
-        sector1 = "DUMMY"
-        sector2 = "DUMMY"
+        # ----- FILTER 0: SECTOR (ENABLED) -----
+        sector1 = self._get_sector(ticker1 + ".NS")
+        sector2 = self._get_sector(ticker2 + ".NS")
+        if sector1 is None or sector2 is None or sector1 != sector2:
+            self._stats['filter_counts']['Sector'] += 1
+            return None, "Sector"
 
         if date_idx is not None:
             s1 = close_prices[ticker1].iloc[:date_idx+1]
