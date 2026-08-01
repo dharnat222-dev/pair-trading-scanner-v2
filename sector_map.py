@@ -6,7 +6,7 @@ Only same-sector pairs are considered as per requirements.
 
 # Your existing SECTOR_MAP - kept 100% unchanged
 SECTOR_MAP = {
-    SECTOR_MAP = {
+    
 
     # ================= IT =================
     "TCS.NS": "IT",
@@ -241,7 +241,7 @@ SECTOR_MAP = {
     "UJJIVAN.NS": "BANK",
     "ITI.NS": "TELECOM"
 }
-}
+
 
 def get_sector_map():
     """
