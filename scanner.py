@@ -47,10 +47,24 @@ except ImportError:
     TELEGRAM_ENABLED = True
 
 print("STEP-8", flush=True)
-
 def send_telegram_alert(pairs_df, alert_type="ENTRY"):
+
+    print("🚀 send_telegram_alert CALLED", flush=True)
+    print(f"Enabled: {TELEGRAM_ENABLED}", flush=True)
+    print(f"Bot Token Present: {bool(TELEGRAM_BOT_TOKEN)}", flush=True)
+    print(f"Chat ID: {TELEGRAM_CHAT_ID}", flush=True)
+
     if not TELEGRAM_ENABLED or not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
+        print("❌ Telegram config invalid", flush=True)
         return
+
+    print("✅ Telegram config OK", flush=True)
+
+    if pairs_df.empty:
+        print("❌ No pairs to send", flush=True)
+        return
+
+    print(f"📨 Sending {len(pairs_df)} pairs", flush=True)
     if pairs_df.empty:
         return
 
