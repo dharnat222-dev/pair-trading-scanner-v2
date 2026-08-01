@@ -6,6 +6,7 @@ Professional Pair Trading Scanner V17.2 - FUTURES DATA
 - Telegram alerts for ENTRY and WAIT
 - WAIT pairs show BUY/SELL direction
 - Runs once and exits
+- NO yfinance fallback
 """
 
 import pandas as pd
@@ -13,6 +14,7 @@ import numpy as np
 from datetime import datetime, timedelta
 import os
 import zipfile
+import requests
 import warnings
 warnings.filterwarnings('ignore')
 
@@ -24,7 +26,7 @@ try:
     from angel_api import AngelAPI
     print("✅ AngelAPI imported successfully")
 except ImportError:
-    print("❌ angel_api.py not found. Falling back to yfinance...")
+    print("❌ angel_api.py not found.")
     AngelAPI = None
 
 # ==================== TELEGRAM ====================
@@ -121,22 +123,20 @@ END_DATE = datetime.now().strftime("%Y-%m-%d")
 
 print(f"📊 Total stocks loaded: {len(TICKERS)}")
 
-# ==================== DATA FETCHING (Angel One Futures) ====================
+# ==================== DATA FETCHING (Angel One Futures ONLY) ====================
 def fetch_data_individual(tickers, start_date, end_date):
-    """Fetch Futures data using Angel One API"""
+    """Fetch Futures data using Angel One API - NO yfinance fallback"""
     print(f"    Fetching Futures data for {len(tickers)} stocks...")
     
-    # If Angel API is not available, fallback to yfinance
     if AngelAPI is None:
-        print("    ⚠️ AngelAPI not available. Falling back to yfinance...")
-        return fetch_data_yfinance_fallback(tickers, start_date, end_date)
+        print("    ❌ AngelAPI not available. Exiting.")
+        return pd.DataFrame(), pd.DataFrame()
     
     api = AngelAPI()
     
-    # Login (mock mode will skip)
     if not api.login():
-        print("    ⚠️ Angel API login failed. Falling back to yfinance...")
-        return fetch_data_yfinance_fallback(tickers, start_date, end_date)
+        print("    ❌ Angel API login failed. Exiting.")
+        return pd.DataFrame(), pd.DataFrame()
     
     close_data = {}
     volume_data = {}
@@ -147,7 +147,6 @@ def fetch_data_individual(tickers, start_date, end_date):
         clean = ticker.replace('.NS', '')
         
         try:
-            # Fetch Futures data
             df = api.get_historical_data(
                 symbol=clean,
                 exchange="NFO",
@@ -163,27 +162,16 @@ def fetch_data_individual(tickers, start_date, end_date):
                 else:
                     volume_data[clean] = pd.Series([1000000] * len(df), index=df.index)
                 successful += 1
-                if i % 20 == 0:
-                    print(f"    Fetched {i}/{total} stocks ({successful} successful)")
-            else:
-                print(f"    ⚠️ No Futures data for {ticker}, trying yfinance...")
-                stock = yf.Ticker(ticker)
-                hist = stock.history(start=start_date, end=end_date, interval="1d")
-                if not hist.empty and len(hist) > 20:
-                    close_data[clean] = hist['Close']
-                    volume_data[clean] = hist['Volume']
-                    successful += 1
-                    
+                
+            if i % 10 == 0:
+                print(f"    Fetched {i}/{total} stocks ({successful} successful)")
+                
         except Exception as e:
-            print(f"    ⚠️ Error fetching {ticker}: {e}")
-            
-        if i % 10 == 0 and i > 0:
-            print(f"    Fetched {i}/{total} stocks ({successful} successful)")
+            print(f"    ⚠️ Error fetching {clean}: {e}")
     
-    # If Angel returned too few, fallback entirely
-    if successful < len(tickers) * 0.5:
-        print("    ⚠️ Angel API returned too few stocks. Falling back to yfinance...")
-        return fetch_data_yfinance_fallback(tickers, start_date, end_date)
+    if successful == 0:
+        print("    ❌ Angel API returned no data. Exiting.")
+        return pd.DataFrame(), pd.DataFrame()
     
     print(f"    ✅ Loaded {successful} stocks via Angel API")
     
@@ -195,33 +183,6 @@ def fetch_data_individual(tickers, start_date, end_date):
         close_df = close_df.loc[common_idx]
         volume_df = volume_df.loc[common_idx]
     
-    return close_df, volume_df
-
-def fetch_data_yfinance_fallback(tickers, start_date, end_date):
-    """Fallback to yfinance if Angel API fails"""
-    print(f"    Falling back to yfinance for {len(tickers)} stocks...")
-    close_data = {}
-    volume_data = {}
-    total = len(tickers)
-    for i, ticker in enumerate(tickers, 1):
-        try:
-            stock = yf.Ticker(ticker)
-            hist = stock.history(start=start_date, end=end_date, interval="1d")
-            if not hist.empty and len(hist) > 20:
-                clean = ticker.replace('.NS', '')
-                close_data[clean] = hist['Close']
-                volume_data[clean] = hist['Volume']
-            if i % 20 == 0:
-                print(f"    Downloaded {i}/{total} stocks ({len(close_data)} successful)")
-        except:
-            continue
-    print(f"    ✅ Loaded {len(close_data)} stocks via yfinance")
-    close_df = pd.DataFrame(close_data).dropna()
-    volume_df = pd.DataFrame(volume_data).dropna()
-    common_idx = close_df.index.intersection(volume_df.index)
-    if len(common_idx) > 0:
-        close_df = close_df.loc[common_idx]
-        volume_df = volume_df.loc[common_idx]
     return close_df, volume_df
 
 # ==================== WRAPPER FUNCTIONS FOR SCANNER ====================
