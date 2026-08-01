@@ -326,15 +326,14 @@ def main():
             'Ticker1', 'Action1', 'Ticker2', 'Action2',
             'Net_Score', 'Z_Score', 'Abs_Z', 'Entry_Status',
             'Trade_Quality', 'MeanReversion_Rating', 'MeanReversion_Prob',
-            'Hurst_Score', 'CADF_Score', 'Correlation_Score',
+            'Hurst_Score', 'CADF_Score', 
             'Hurst', 'CADF_Confidence', 'Correlation',
             'Rolling_Correlation', 'Cointegration_PValue', 
             'ADF_Statistic', 'ADF_PValue', 'Beta', 'Half_Life',
-            'Position_Size', 'Risk_Reward', 'Volatility',
-            'Spread', 'Rolling_Mean', 'Rolling_Std', 'Distance_Pct',
+            'Position_Size',  'Volatility',
+            'Spread', 'Rolling_Mean', 'Rolling_Std', 
             'ZScore_Percentile',
-            'Entry_Spread', 'Target_Spread', 'Stop_Spread',
-            'Expected_Move', 'Expected_Return_Pct',
+              
             'Avg_Volume_1', 'Avg_Volume_2',
             'ZScore_Window', 'Min_Net_Score_Required', 'ZScore_Entry_Threshold'
         ]
