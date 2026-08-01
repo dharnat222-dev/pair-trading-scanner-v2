@@ -7,7 +7,7 @@ Professional Pair Trading Backtester V17.2 - PNL BASED EXITS
 - Exit ONLY on: Profit Target (₹20,000), Stop Loss (₹10,000), or Futures Expiry
 - NO Z-score based exits, NO Max Holding, NO Partial Profit
 - Real-money PnL with position sizing based on ₹10,00,000 capital
-- FIXED: datetime columns converted to string for Excel compatibility
+- FIXED: datetime columns converted to timezone-naive before Excel export
 """
 
 import pandas as pd
@@ -175,6 +175,18 @@ def calculate_position_size(price1, price2, lot1, lot2, capital=CAPITAL):
 def calculate_pnl(price_entry, price_exit, lots, lot_size):
     """Calculate PnL for a single leg"""
     return (price_exit - price_entry) * lots * lot_size
+
+# ==================== HELPER: Make datetime timezone-naive ====================
+def make_timezone_naive(df, columns):
+    """Convert datetime columns to timezone-naive for Excel export"""
+    for col in columns:
+        if col in df.columns:
+            df[col] = pd.to_datetime(df[col])
+            if df[col].dt.tz is not None:
+                df[col] = df[col].dt.tz_localize(None)
+            if hasattr(df[col].dtype, 'tz') and df[col].dtype.tz is not None:
+                df[col] = df[col].dt.tz_convert(None)
+    return df
 
 # ==================== BACKTEST ENGINE ====================
 def run_backtest():
@@ -371,11 +383,17 @@ def run_backtest():
 
     df_trades = pd.DataFrame(trades)
 
-    # ===== FIX: Convert datetime columns to string for Excel =====
-    for col in ['entry_date', 'exit_date']:
+    # ===== FIX: Make datetime columns timezone-naive for Excel =====
+    datetime_cols = ['entry_date', 'exit_date']
+    for col in datetime_cols:
         if col in df_trades.columns:
             df_trades[col] = pd.to_datetime(df_trades[col])
-            df_trades[col] = df_trades[col].dt.strftime('%Y-%m-%d %H:%M:%S')
+            # Remove timezone if present
+            if df_trades[col].dt.tz is not None:
+                df_trades[col] = df_trades[col].dt.tz_localize(None)
+            # Double-check
+            if hasattr(df_trades[col].dtype, 'tz') and df_trades[col].dtype.tz is not None:
+                df_trades[col] = df_trades[col].dt.tz_convert(None)
     
     df_trades['holding_days'] = (pd.to_datetime(df_trades['exit_date']) - pd.to_datetime(df_trades['entry_date'])).dt.days
 
@@ -435,6 +453,9 @@ def run_backtest():
     output_dir = "output"
     os.makedirs(output_dir, exist_ok=True)
 
+    # Ensure timezone-naive before saving
+    df_trades = make_timezone_naive(df_trades, ['entry_date', 'exit_date'])
+    
     df_trades.to_excel(f"{output_dir}/trade_log.xlsx", index=False)
     print(f"    ✓ trade_log.xlsx ({total} trades)")
 
