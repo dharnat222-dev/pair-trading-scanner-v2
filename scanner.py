@@ -1,8 +1,8 @@
 """
-Professional Pair Trading Scanner V17.2 - FUTURE CONTRACTS
+Professional Pair Trading Scanner V17.2 - FUTURES DATA
 ===============================================================================
-- Uses pair_engine.py for all calculations
-- Fetches data from Angel One API (Future Contracts)
+- Uses Angel One API for Futures Historical Data
+- All filters (Sector, Correlation, Cointegration, Beta, ADF, Volatility, Liquidity)
 - Telegram alerts for ENTRY and WAIT
 - WAIT pairs show BUY/SELL direction
 - Runs once and exits
@@ -10,18 +10,22 @@ Professional Pair Trading Scanner V17.2 - FUTURE CONTRACTS
 
 import pandas as pd
 import numpy as np
-import yfinance as yf
 from datetime import datetime, timedelta
 import os
 import zipfile
-import io
-import requests
-from concurrent.futures import ThreadPoolExecutor, as_completed
 import warnings
 warnings.filterwarnings('ignore')
 
 # ==================== IMPORT FROM PAIR ENGINE ====================
 from pair_engine import *
+
+# ==================== IMPORT ANGEL API ====================
+try:
+    from angel_api import AngelAPI
+    print("✅ AngelAPI imported successfully")
+except ImportError:
+    print("❌ angel_api.py not found. Falling back to yfinance...")
+    AngelAPI = None
 
 # ==================== TELEGRAM ====================
 try:
@@ -117,20 +121,19 @@ END_DATE = datetime.now().strftime("%Y-%m-%d")
 
 print(f"📊 Total stocks loaded: {len(TICKERS)}")
 
-# ==================== DATA FETCHING (Angel One API - Future Contracts) ====================
+# ==================== DATA FETCHING (Angel One Futures) ====================
 def fetch_data_individual(tickers, start_date, end_date):
-    """Fetch Future Contract data using Angel One API"""
-    print(f"    Fetching Future data for {len(tickers)} stocks...")
+    """Fetch Futures data using Angel One API"""
+    print(f"    Fetching Futures data for {len(tickers)} stocks...")
     
-    try:
-        from angel_api import AngelAPI
-    except ImportError:
-        print("    ⚠️ angel_api.py not found. Falling back to yfinance...")
+    # If Angel API is not available, fallback to yfinance
+    if AngelAPI is None:
+        print("    ⚠️ AngelAPI not available. Falling back to yfinance...")
         return fetch_data_yfinance_fallback(tickers, start_date, end_date)
     
     api = AngelAPI()
     
-    # Try to login (mock mode will skip)
+    # Login (mock mode will skip)
     if not api.login():
         print("    ⚠️ Angel API login failed. Falling back to yfinance...")
         return fetch_data_yfinance_fallback(tickers, start_date, end_date)
@@ -144,10 +147,10 @@ def fetch_data_individual(tickers, start_date, end_date):
         clean = ticker.replace('.NS', '')
         
         try:
-            # Fetch Future data
+            # Fetch Futures data
             df = api.get_historical_data(
                 symbol=clean,
-                exchange="NSE",
+                exchange="NFO",
                 interval="ONE_DAY",
                 from_date=start_date,
                 to_date=end_date
@@ -160,9 +163,10 @@ def fetch_data_individual(tickers, start_date, end_date):
                 else:
                     volume_data[clean] = pd.Series([1000000] * len(df), index=df.index)
                 successful += 1
+                if i % 20 == 0:
+                    print(f"    Fetched {i}/{total} stocks ({successful} successful)")
             else:
-                # Fallback to yfinance if Angel fails for this ticker
-                print(f"    ⚠️ No Future data for {ticker}, trying yfinance...")
+                print(f"    ⚠️ No Futures data for {ticker}, trying yfinance...")
                 stock = yf.Ticker(ticker)
                 hist = stock.history(start=start_date, end=end_date, interval="1d")
                 if not hist.empty and len(hist) > 20:
@@ -173,7 +177,7 @@ def fetch_data_individual(tickers, start_date, end_date):
         except Exception as e:
             print(f"    ⚠️ Error fetching {ticker}: {e}")
             
-        if i % 10 == 0:
+        if i % 10 == 0 and i > 0:
             print(f"    Fetched {i}/{total} stocks ({successful} successful)")
     
     # If Angel returned too few, fallback entirely
@@ -234,7 +238,7 @@ analyzer = PairAnalyzer()
 # ==================== MAIN SCANNER ====================
 def main():
     print("=" * 80)
-    print("🚀 PROFESSIONAL PAIR TRADING SCANNER V17.2 - FUTURE CONTRACTS")
+    print("🚀 PROFESSIONAL PAIR TRADING SCANNER V17.2 - FUTURES DATA")
     print("=" * 80)
     print(f"📋 FILTERS (SAME AS PAIR ENGINE):")
     print(f"   • Sector filter: ON")
@@ -249,7 +253,7 @@ def main():
     print(f"   • Z-Score ≥ ±{ZSCORE_ENTRY} for entry")
     print("=" * 80)
 
-    print(f"\n📥 Fetching Future data...")
+    print(f"\n📥 Fetching Futures data...")
     close_prices, volume_data = fetch_data_individual(TICKERS, START_DATE, END_DATE)
 
     if close_prices.empty:
