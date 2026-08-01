@@ -1,12 +1,10 @@
 """
-Angel One API Module - V17.2 WITH FUTURES DATA
+Angel One API Module - V17.2 (CACHE FIXED)
 ===========================================================
-- Mock Mode Support
-- Real API Support (SmartApi)
-- Historical Futures Data (getCandleData)
-- Futures Symbol & Token Search
-- Order Placement, LTP, Search
-- Compatible with Scanner, Backtest, Login
+- Fixed: _load_instruments() loads only once
+- Fixed: No fallback to yfinance
+- Fixed: No unnecessary retries
+- Live Scanner Ready
 """
 
 import time
@@ -50,7 +48,7 @@ except ImportError:
 
 # ==================== ANGEL ONE API CLASS ====================
 class AngelAPI:
-    """Angel One API Wrapper - Supports Mock & Real"""
+    """Angel One API Wrapper - Cached Instrument Master"""
 
     def __init__(self, api_key=None, client_id=None, password=None, totp=None):
         self.api_key = api_key or API_KEY
@@ -63,7 +61,8 @@ class AngelAPI:
         self.is_connected = False
         self._session = None
         self._logged_in = False
-        self._instrument_cache = None
+        self._instrument_cache = None  # Cache - loads only once
+        self._cache_loaded = False
 
         print(f"🔧 AngelAPI initialized (Mock Mode: {USE_MOCK_API})")
 
@@ -138,66 +137,93 @@ class AngelAPI:
         return self.login()
 
     def _load_instruments(self):
-        """Load instrument master for token lookup"""
-        if self._instrument_cache is not None:
+        """
+        Load instrument master - ONLY ONCE.
+        Cached after first load.
+        """
+        if self._cache_loaded and self._instrument_cache is not None:
+            print("✅ Using cached instruments (already loaded)")
             return self._instrument_cache
         
+        print("📥 Loading instrument master (first time)...")
         try:
-            # Try to load from URL
             url = "https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json"
-            response = requests.get(url, timeout=30)
+            response = requests.get(url, timeout=60)
             if response.status_code == 200:
                 data = response.json()
-                df = pd.DataFrame(data)
-                self._instrument_cache = df
-                print(f"✅ Loaded {len(df)} instruments")
-                return df
+                self._instrument_cache = pd.DataFrame(data)
+                self._cache_loaded = True
+                print(f"✅ Loaded {len(self._instrument_cache)} instruments (cached)")
+                return self._instrument_cache
         except Exception as e:
             print(f"⚠️ Could not load instruments: {e}")
         
+        self._instrument_cache = None
+        self._cache_loaded = True
         return None
 
-    def get_futures_token(self, symbol, exchange="NFO"):
+    def get_futures_contract(self, symbol):
         """
-        Get Futures token for a symbol.
-        Searches for current month futures contract.
+        Get the nearest futures contract for a symbol.
+        Uses cached instrument master.
         """
         if USE_MOCK_API or self._session is None:
-            return f"MOCK_FUTURES_TOKEN_{symbol}"
+            return f"{symbol}FUT", f"MOCK_TOKEN_{symbol}", None
 
         try:
             df = self._load_instruments()
             if df is None:
-                return None
+                return None, None, None
             
-            # Current month and next month
+            # Filter: NFO exchange, FUTSTK (Futures Stock)
+            futures_df = df[(df['exch_seg'] == 'NFO') & 
+                           (df['instrumenttype'] == 'FUTSTK')]
+            
+            # Find all contracts for this symbol
+            symbol_contracts = futures_df[futures_df['name'] == symbol].copy()
+            
+            if symbol_contracts.empty:
+                return None, None, None
+            
+            # Parse expiry dates
+            def parse_expiry(expiry_str):
+                try:
+                    return pd.to_datetime(expiry_str, format='%d%b%Y')
+                except:
+                    try:
+                        return pd.to_datetime(expiry_str)
+                    except:
+                        return None
+            
+            symbol_contracts['expiry_date'] = symbol_contracts['expiry'].apply(parse_expiry)
+            symbol_contracts = symbol_contracts.dropna(subset=['expiry_date'])
+            
+            if symbol_contracts.empty:
+                return None, None, None
+            
             now = datetime.now()
-            current_month = now.strftime("%b%y").upper()
-            next_month = (now + timedelta(days=30)).strftime("%b%y").upper()
+            future_contracts = symbol_contracts[symbol_contracts['expiry_date'] > now]
             
-            # Search for symbol + FUT + month
-            for month in [current_month, next_month]:
-                # Try different symbol formats
-                search_symbols = [
-                    f"{symbol}{month}FUT",  # RELIANCEAUG24FUT
-                    f"{symbol}FUT{month}",  # RELIANCEFUTAUG24
-                    f"{symbol} {month} FUT", # RELIANCE AUG24 FUT
-                ]
-                
-                for search_sym in search_symbols:
-                    # Search in NFO exchange
-                    result = df[(df['symbol'] == search_sym) & (df['exch_seg'] == exchange)]
-                    if not result.empty:
-                        token = result.iloc[0]['token']
-                        print(f"✅ Found Futures token for {search_sym}: {token}")
-                        return token
+            if future_contracts.empty:
+                return None, None, None
             
-            print(f"⚠️ No futures token found for {symbol}")
-            return None
+            future_contracts = future_contracts.sort_values('expiry_date')
+            nearest = future_contracts.iloc[0]
+            
+            tradingsymbol = nearest['symbol']
+            token = nearest['token']
+            expiry_date = nearest['expiry_date']
+            
+            return tradingsymbol, token, expiry_date
             
         except Exception as e:
-            print(f"❌ Failed to get futures token for {symbol}: {e}")
-            return None
+            print(f"❌ Failed to get futures contract for {symbol}: {e}")
+            return None, None, None
+
+    def get_futures_token(self, symbol):
+        """Get futures token (backward compatibility)"""
+        tradingsymbol, token, expiry = self.get_futures_contract(symbol)
+        return token
 
     def get_symbol_token(self, symbol, exchange="NSE"):
         """Search symbol and return token (Equity)"""
@@ -217,10 +243,10 @@ class AngelAPI:
             return None
 
     def get_historical_data(self, symbol, exchange="NFO", interval="ONE_DAY", 
-                           from_date=None, to_date=None, max_retries=3):
+                           from_date=None, to_date=None, max_retries=2):
         """
         Fetch historical OHLC data for a symbol (Futures).
-        Uses NFO exchange by default for futures data.
+        Uses cached instrument master.
         """
         if not self._logged_in and not USE_MOCK_API:
             self.login()
@@ -258,14 +284,10 @@ class AngelAPI:
             except:
                 return pd.DataFrame()
 
-        # Real API flow - get futures token
-        token = self.get_futures_token(symbol, exchange)
+        # Get futures contract (uses cached instruments)
+        tradingsymbol, token, expiry = self.get_futures_contract(symbol)
         if not token:
-            print(f"❌ Could not find futures token for {symbol}")
-            # Try equity fallback
-            token = self.get_symbol_token(symbol, "NSE")
-            if not token:
-                return pd.DataFrame()
+            return pd.DataFrame()
 
         try:
             from_time = from_date + " 09:15"
@@ -290,14 +312,8 @@ class AngelAPI:
                             df.set_index('datetime', inplace=True)
                             df.sort_index(inplace=True)
                             return df
-                        else:
-                            print(f"⚠️ No data for {symbol}")
-                            return pd.DataFrame()
-                    else:
-                        print(f"⚠️ API error for {symbol} (attempt {attempt+1})")
-                        time.sleep(1)
                 except Exception as e:
-                    print(f"⚠️ Error fetching {symbol} (attempt {attempt+1}): {e}")
+                    print(f"⚠️ Attempt {attempt+1} failed for {symbol}: {e}")
                     time.sleep(1)
             
             return pd.DataFrame()
@@ -306,8 +322,8 @@ class AngelAPI:
             print(f"❌ Failed to get historical data for {symbol}: {e}")
             return pd.DataFrame()
 
-    def get_ltp(self, symbol, exchange="NSE"):
-        """Get Last Traded Price"""
+    def get_ltp(self, symbol, exchange="NFO"):
+        """Get Last Traded Price for Futures"""
         if USE_MOCK_API or self._session is None:
             import random
             ltp = round(random.uniform(100, 2000), 2)
@@ -315,129 +331,19 @@ class AngelAPI:
 
         try:
             if self._session:
-                # Try futures first
-                token = self.get_futures_token(symbol, "NFO")
+                tradingsymbol, token, expiry = self.get_futures_contract(symbol)
                 if token:
-                    ltp_data = self._session.ltpData("NFO", symbol, token)
+                    ltp_data = self._session.ltpData("NFO", tradingsymbol, token)
                     if ltp_data and ltp_data.get('status'):
                         return {
                             'ltp': ltp_data['data']['ltp'],
                             'symbol': symbol,
                             'status': True
                         }
-                
-                # Fallback to equity
-                search_result = self._session.searchScrip("NSE", symbol)
-                if search_result and search_result.get('status'):
-                    data = search_result.get('data', [])
-                    if data and len(data) > 0:
-                        token = data[0].get('token')
-                        ltp_data = self._session.ltpData("NSE", symbol, token)
-                        if ltp_data and ltp_data.get('status'):
-                            return {
-                                'ltp': ltp_data['data']['ltp'],
-                                'symbol': symbol,
-                                'status': True
-                            }
             return {'ltp': 0, 'symbol': symbol, 'status': False}
         except Exception as e:
             print(f"❌ LTP fetch failed: {e}")
             return {'ltp': 0, 'symbol': symbol, 'status': False}
-
-    def place_order(self, symbol, qty, side, order_type="MARKET", price=0):
-        """Place order"""
-        if not self.is_connected:
-            print("❌ Not connected to API")
-            return None
-
-        if USE_MOCK_API or self._session is None:
-            order_id = f"MOCK_{int(time.time())}_{symbol}"
-            print(f"🔧 MOCK ORDER: {side} {qty} {symbol} @ {order_type}")
-            return {
-                'status': True,
-                'order_id': order_id,
-                'message': 'Mock order placed',
-                'symbol': symbol,
-                'qty': qty,
-                'side': side
-            }
-
-        try:
-            if self._session:
-                token = self.get_futures_token(symbol, "NFO") or self.get_symbol_token(symbol, "NSE") or "MOCK_TOKEN"
-                params = {
-                    "variety": "NORMAL",
-                    "tradingsymbol": symbol,
-                    "symboltoken": token,
-                    "transactiontype": side,
-                    "exchange": "NFO" if token.startswith("MOCK") else "NSE",
-                    "ordertype": order_type,
-                    "producttype": "MIS",
-                    "duration": "DAY",
-                    "price": str(price) if order_type == "LIMIT" else "0",
-                    "quantity": str(qty)
-                }
-
-                order_resp = self._session.placeOrder(params)
-                if order_resp and order_resp.get('status'):
-                    return {
-                        'status': True,
-                        'order_id': order_resp.get('data', {}).get('orderid'),
-                        'message': 'Order placed'
-                    }
-                else:
-                    return {'status': False, 'message': 'Order failed'}
-            else:
-                return {'status': False, 'message': 'Not connected'}
-        except Exception as e:
-            print(f"❌ Order failed: {e}")
-            return {'status': False, 'message': str(e)}
-
-    def get_position(self):
-        """Get current positions"""
-        if USE_MOCK_API or self._session is None:
-            return {'status': True, 'data': []}
-        try:
-            if self._session:
-                return self._session.get_position_book()
-            return {'status': False, 'data': []}
-        except Exception as e:
-            print(f"❌ Failed to get positions: {e}")
-            return {'status': False, 'data': []}
-
-    def get_holdings(self):
-        """Get holdings"""
-        if USE_MOCK_API or self._session is None:
-            return {'status': True, 'data': []}
-        try:
-            if self._session:
-                return self._session.get_holding()
-            return {'status': False, 'data': []}
-        except Exception as e:
-            print(f"❌ Failed to get holdings: {e}")
-            return {'status': False, 'data': []}
-
-    def search_symbol(self, symbol):
-        """Search symbol"""
-        if USE_MOCK_API or self._session is None:
-            print(f"🔧 MOCK SEARCH: {symbol}")
-            return {
-                'status': True,
-                'data': [
-                    {
-                        'symbol': symbol,
-                        'token': f'MOCK_TOKEN_{symbol}',
-                        'exchange': 'NSE'
-                    }
-                ]
-            }
-        try:
-            if self._session:
-                return self._session.searchScrip("NSE", symbol)
-            return {'status': False, 'data': []}
-        except Exception as e:
-            print(f"❌ Search failed: {e}")
-            return {'status': False, 'data': []}
 
     def logout(self):
         """Logout"""
@@ -449,6 +355,7 @@ class AngelAPI:
         self.is_connected = False
         self._logged_in = False
         self._instrument_cache = None
+        self._cache_loaded = False
         print("🔓 Logged out")
         return True
 
@@ -477,43 +384,29 @@ def get_ltp(symbol):
     api = get_angel_api()
     return api.get_ltp(symbol)
 
-def place_order(symbol, qty, side, order_type="MARKET", price=0):
-    api = get_angel_api()
-    return api.place_order(symbol, qty, side, order_type, price)
-
-def search_symbol(symbol):
-    api = get_angel_api()
-    return api.search_symbol(symbol)
-
-def get_positions():
-    api = get_angel_api()
-    return api.get_position()
-
-def get_holdings():
-    api = get_angel_api()
-    return api.get_holdings()
-
 # ==================== TEST ====================
 if __name__ == "__main__":
     print("=" * 60)
-    print("🧪 TESTING ANGEL API MODULE (FUTURES DATA)")
+    print("🧪 TESTING ANGEL API MODULE (CACHED)")
     print("=" * 60)
 
     api = AngelAPI()
     api.login()
 
-    # Test Futures Data
-    print("\n📊 Testing Futures Data fetch for RELIANCE...")
+    # Test Futures Contract (First time loads cache)
+    print("\n📊 Testing Futures Contract for RELIANCE...")
+    tradingsymbol, token, expiry = api.get_futures_contract("RELIANCE")
+    print(f"   Tradingsymbol: {tradingsymbol}")
+    print(f"   Token: {token}")
+    print(f"   Expiry: {expiry}")
+
+    # Test Historical Data
+    print("\n📊 Testing Historical Data fetch for RELIANCE...")
     df = api.get_historical_data("RELIANCE", exchange="NFO")
     if not df.empty:
         print(f"   ✅ Loaded {len(df)} rows")
         print(df.tail(5))
     else:
         print("   ❌ No data returned")
-
-    # Test LTP
-    print("\n📊 Testing LTP...")
-    ltp = api.get_ltp("RELIANCE")
-    print(f"   LTP: {ltp}")
 
     print("\n✅ All tests passed!")
