@@ -7,6 +7,7 @@ Professional Pair Trading Backtester V17.2 - PNL BASED EXITS
 - Exit ONLY on: Profit Target (₹20,000), Stop Loss (₹10,000), or Futures Expiry
 - NO Z-score based exits, NO Max Holding, NO Partial Profit
 - Real-money PnL with position sizing based on ₹10,00,000 capital
+- FIXED: Timezone removed for Excel compatibility
 """
 
 import pandas as pd
@@ -85,7 +86,6 @@ LOT_SIZES = {
 
 def get_lot_size(ticker):
     """Get lot size for a ticker, default to 250 if not found"""
-    # Remove .NS if present
     clean = ticker.replace('.NS', '')
     return LOT_SIZES.get(clean, 250)
 
@@ -158,7 +158,6 @@ def fetch_historical_data(tickers, start_date, end_date):
 def get_expiry_date(entry_date):
     """Get the nearest futures expiry date (assuming monthly expiry on last Thursday)"""
     # For simplicity, use last day of month for testing
-    # In production, use actual NSE expiry calendar
     if entry_date.month == 12:
         expiry = entry_date.replace(year=entry_date.year + 1, month=1, day=1)
     else:
@@ -168,13 +167,9 @@ def get_expiry_date(entry_date):
 # ==================== POSITION SIZING ====================
 def calculate_position_size(price1, price2, lot1, lot2, capital=CAPITAL):
     """Calculate position sizes based on capital and lot sizes"""
-    # Use equal capital allocation per leg (50% each)
     capital_per_leg = capital * 0.5
-    
-    # Calculate number of lots for each leg (rounded down)
     lots1 = max(1, int(capital_per_leg / (price1 * lot1)))
     lots2 = max(1, int(capital_per_leg / (price2 * lot2)))
-    
     return lots1, lots2
 
 def calculate_pnl(price_entry, price_exit, lots, lot_size):
@@ -232,40 +227,29 @@ def run_backtest():
                 t1 = trade['ticker1']
                 t2 = trade['ticker2']
                 
-                # Get current prices
                 price1 = close_df[t1].iloc[date_idx]
                 price2 = close_df[t2].iloc[date_idx]
                 
-                # Get lot sizes
                 lot1 = trade['lot1']
                 lot2 = trade['lot2']
                 
-                # Calculate current PnL for each leg
                 pnl1 = calculate_pnl(trade['entry_price1'], price1, trade['lots1'], lot1)
                 pnl2 = calculate_pnl(trade['entry_price2'], price2, trade['lots2'], lot2)
                 
-                # Determine action direction
                 if trade['action'] == 'BUY_SPREAD':
-                    # LONG Ticker1, SHORT Ticker2
                     pnl = pnl1 - pnl2
                 else:
-                    # SHORT Ticker1, LONG Ticker2
                     pnl = -pnl1 + pnl2
                 
-                # Apply transaction costs (entry already paid, exit now)
                 exit_value = abs(price1 * lot1 * trade['lots1']) + abs(price2 * lot2 * trade['lots2'])
                 pnl -= calculate_transaction_cost(exit_value)
                 
-                # Check exit conditions
                 exit_reason = None
                 
-                # 1. Profit Target
                 if pnl >= PROFIT_TARGET:
                     exit_reason = "TARGET"
-                # 2. Stop Loss
                 elif pnl <= -STOP_LOSS:
                     exit_reason = "STOP_LOSS"
-                # 3. Futures Expiry
                 elif current_date >= trade['expiry_date']:
                     exit_reason = "EXPIRY"
                 
@@ -275,13 +259,11 @@ def run_backtest():
                     trade['exit_price2'] = price2
                     trade['pnl'] = pnl
                     trade['exit_reason'] = exit_reason
-                    # Store Z-score for reporting only (not used for exit)
-                    trade['exit_z'] = 0  # Not used
+                    trade['exit_z'] = 0
                     expired_trades.append(trade_id)
                     trades.append(trade)
                     
             except Exception as e:
-                # Force exit on error
                 trade['exit_date'] = current_date
                 trade['exit_price1'] = close_df[trade['ticker1']].iloc[date_idx]
                 trade['exit_price2'] = close_df[trade['ticker2']].iloc[date_idx]
@@ -307,11 +289,9 @@ def run_backtest():
                 if pair_key in active_trades:
                     continue
 
-                # Sector filter is ON (handled inside analyzer)
                 result, stage = analyzer.analyze_pair(t1, t2, close_subset, volume_subset)
                 filter_counts['Total'] += 1
                 
-                # Entry only when Entry_Status == "✅ ENTRY" (identical to scanner)
                 if result is not None and result['Entry_Status'] == "✅ ENTRY":
                     filter_counts['Passed'] += 1
                     qualified_pairs.append(result)
@@ -319,7 +299,6 @@ def run_backtest():
                     if stage in filter_counts:
                         filter_counts[stage] += 1
 
-        # Enter new trades
         for pair in qualified_pairs:
             pair_key = f"{pair['Ticker1']}_{pair['Ticker2']}"
             if pair_key in active_trades:
@@ -331,18 +310,13 @@ def run_backtest():
             price1 = close_df[pair['Ticker1']].iloc[date_idx]
             price2 = close_df[pair['Ticker2']].iloc[date_idx]
             
-            # Get lot sizes
             lot1 = get_lot_size(pair['Ticker1'])
             lot2 = get_lot_size(pair['Ticker2'])
             
-            # Calculate position sizes
             lots1, lots2 = calculate_position_size(price1, price2, lot1, lot2)
             
-            # Calculate entry transaction cost
             entry_value = abs(price1 * lot1 * lots1) + abs(price2 * lot2 * lots2)
             entry_cost = calculate_transaction_cost(entry_value)
-            
-            # Calculate initial PnL (negative due to costs)
             initial_pnl = -entry_cost
             
             trade = {
@@ -380,7 +354,6 @@ def run_backtest():
         trade['exit_price2'] = close_df[trade['ticker2']].iloc[-1]
         trade['exit_reason'] = "END_OF_BACKTEST"
         trade['exit_z'] = 0
-        # Calculate final PnL
         pnl1 = calculate_pnl(trade['entry_price1'], trade['exit_price1'], trade['lots1'], trade['lot1'])
         pnl2 = calculate_pnl(trade['entry_price2'], trade['exit_price2'], trade['lots2'], trade['lot2'])
         if trade['action'] == 'BUY_SPREAD':
@@ -398,12 +371,12 @@ def run_backtest():
 
     df_trades = pd.DataFrame(trades)
 
+    # ===== FIX: Remove timezone for Excel =====
     if 'entry_date' in df_trades.columns:
         df_trades['entry_date'] = df_trades['entry_date'].dt.tz_localize(None)
     if 'exit_date' in df_trades.columns:
         df_trades['exit_date'] = df_trades['exit_date'].dt.tz_localize(None)
     
-    # Calculate holding days
     df_trades['holding_days'] = (df_trades['exit_date'] - df_trades['entry_date']).dt.days
 
     winning = df_trades[df_trades['pnl'] > 0]
@@ -431,7 +404,6 @@ def run_backtest():
     df_trades['drawdown'] = df_trades['cumulative'] - df_trades['running_max']
     max_drawdown = df_trades['drawdown'].min()
 
-    # Sharpe ratio using daily returns (approximate)
     daily_returns = df_trades['pnl'] / df_trades['holding_days']
     sharpe = daily_returns.mean() / daily_returns.std() * np.sqrt(252) if daily_returns.std() > 0 else 0
 
@@ -485,7 +457,6 @@ def run_backtest():
     results_df.to_excel(f"{output_dir}/backtest_results.xlsx", index=False)
     print(f"    ✓ backtest_results.xlsx")
 
-    # Pair performance
     pair_perf = df_trades.groupby(['ticker1', 'ticker2']).agg({
         'pnl': ['count', 'sum', 'mean'],
         'holding_days': 'mean'
@@ -495,7 +466,6 @@ def run_backtest():
     pair_perf.to_excel(f"{output_dir}/backtest_summary.xlsx")
     print(f"    ✓ backtest_summary.xlsx")
 
-    # Exit reason analysis
     exit_stats = df_trades.groupby('exit_reason').agg({
         'pnl': ['count', 'sum', 'mean']
     }).round(2)
