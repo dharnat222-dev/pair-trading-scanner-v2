@@ -1,9 +1,12 @@
 """
-Professional Pair Trading Backtester V17.2 - FIXED EXIT LOGIC
+Professional Pair Trading Backtester V17.2 - PNL BASED EXITS
 ===============================================================================
-- FIXED: Exit classification (STOP_LOSS only when Z moves AWAY)
-- FIXED: PARTIAL_PROFIT for Z moving toward zero but not crossing
-- All other logic unchanged
+- Uses EXACT SAME entry filters as scanner.py (Sector ON, Z Entry = ±2.0)
+- TRUE walk-forward backtest (NO LOOK-AHEAD)
+- Entry signals are IDENTICAL to scanner
+- Exit ONLY on: Profit Target (₹20,000), Stop Loss (₹10,000), or Futures Expiry
+- NO Z-score based exits, NO Max Holding, NO Partial Profit
+- Real-money PnL with position sizing based on ₹10,00,000 capital
 """
 
 import pandas as pd
@@ -30,20 +33,72 @@ except ImportError:
     exit(1)
 
 # ==================== CONFIGURATION ====================
-BACKTEST_YEARS = 5
-MAX_HOLDING_DAYS = 10
+BACKTEST_YEARS = 2
 DEBUG_MODE = True
-POSITION_SIZE = 1
-STOP_LOSS_SD = 2.5          # 🔥 Stop Loss at 2.5 SD
-ZSCORE_ENTRY = 3.0          # 🔥 Z=3.0
-EXCLUDED_SECTORS = []       # None
+
+# ==================== PNL & POSITION SIZING ====================
+CAPITAL = 1000000  # ₹10,00,000
+PROFIT_TARGET = 20000  # ₹20,000
+STOP_LOSS = 10000  # ₹10,000
+
+# Futures lot sizes (NSE typical values - adjust as needed)
+LOT_SIZES = {
+    # Index & Large Cap
+    "RELIANCE": 250, "TCS": 125, "HDFCBANK": 450, "INFY": 200, "HINDUNILVR": 120,
+    "ICICIBANK": 450, "ITC": 300, "SBIN": 350, "BHARTIARTL": 200, "KOTAKBANK": 200,
+    "HCLTECH": 200, "WIPRO": 200, "AXISBANK": 350, "LT": 150, "ASIANPAINT": 200,
+    "MARUTI": 125, "SUNPHARMA": 200, "TITAN": 100, "ULTRACEMCO": 150, "BAJFINANCE": 50,
+    "NTPC": 500, "ONGC": 500, "POWERGRID": 500, "M&M": 150, "TATASTEEL": 500,
+    "JSWSTEEL": 300, "HDFCLIFE": 500, "SBILIFE": 250, "TECHM": 200, "NESTLEIND": 50,
+    "BRITANNIA": 100, "HINDALCO": 300, "GRASIM": 150, "DIVISLAB": 100, "DRREDDY": 200,
+    "CIPLA": 200, "APOLLOHOSP": 100, "COALINDIA": 500, "EICHERMOT": 50, "HEROMOTOCO": 100,
+    "BAJAJ-AUTO": 50, "TATACONSUM": 250, "TATAPOWER": 500, "VEDL": 500,
+    "INDUSINDBK": 250, "BANKBARODA": 500, "PNB": 500, "CANBK": 500, "IOC": 500,
+    "BPCL": 250, "GAIL": 500, "HAL": 200, "BEL": 500, "BHEL": 500,
+    "SAIL": 500, "ADANIPORTS": 400, "ADANIENT": 100, "ADANIGREEN": 50,
+    "AMBUJACEM": 500, "ACC": 200, "DABUR": 250, "MARICO": 400,
+    "GODREJCP": 250, "GODREJPROP": 100, "HAVELLS": 250, "VOLTAS": 150,
+    "CROMPTON": 250, "LAURUSLABS": 200, "BIOCON": 250, "LUPIN": 200,
+    "AUROPHARMA": 250, "GLENMARK": 200, "TORNTPHARM": 100, "ABB": 150, "SIEMENS": 100,
+    "BOSCHLTD": 50, "KALYANKJIL": 100, "MPHASIS": 100, "COFORGE": 100,
+    "PERSISTENT": 100, "MOTHERSON": 300, "ESCORTS": 100, "TVSMOTOR": 100,
+    "ASHOKLEY": 500, "APOLLOTYRE": 250, "PIDILITIND": 150,
+    "CHOLAFIN": 150, "MUTHOOTFIN": 100, "LICHSGFIN": 250, "PFC": 500, "RECLTD": 500,
+    "SUNTV": 200, "IDEA": 5000, "JIOFIN": 250, "ASTRAL": 100,
+    "BERGEPAINT": 200, "INDIGO": 100, "RBLBANK": 350, "FEDERALBNK": 500,
+    "IDFCFIRSTB": 500, "BANDHANBNK": 500, "AUBANK": 250, "JINDALSTEL": 250,
+    "JSWENERGY": 300, "NMDC": 500, "HINDZINC": 250, "PETRONET": 500,
+    "HINDPETRO": 500, "KEI": 250, "VBL": 500, "IRCTC": 100, "IRFC": 500,
+    "RVNL": 200, "NBCC": 500, "POWERINDIA": 100, "LTF": 250, "M&MFIN": 250,
+    "DEEPAKNTR": 100, "ZYDUSLIFE": 200, "ALKEM": 100, "JUBLFOOD": 100,
+    "RADICO": 100, "IGL": 250, "MGL": 150, "IRB": 500,
+    # Additional stocks
+    "CUMMINSIND": 100, "SIEMENS": 100, "UNIONBANK": 500, "BANKINDIA": 500,
+    "CONCOR": 200, "RECLTD": 500, "NAM-INDIA": 200, "CAMS": 100,
+    "NESTLEIND": 50, "TATACONSUM": 250, "SBILIFE": 250, "360ONE": 100,
+    "PRESTIGE": 150, "PHOENIXLTD": 100, "SHRIRAMFIN": 100,
+    "COCHINSHIP": 200, "MAZDOCK": 200, "BDL": 200, "ABCAPITAL": 250, "RBLBANK": 350,
+    "OBEROIRLTY": 150, "LODHA": 100, "ABB": 150, "GVT&D": 100,
+    "VOLTAS": 150, "BLUESTARCO": 100, "CHOLAFIN": 150, "BAJFINANCE": 50,
+    "CDSL": 100, "KFINTECH": 100,
+}
+
+def get_lot_size(ticker):
+    """Get lot size for a ticker, default to 250 if not found"""
+    # Remove .NS if present
+    clean = ticker.replace('.NS', '')
+    return LOT_SIZES.get(clean, 250)
 
 # ==================== TRANSACTION COSTS ====================
 BROKERAGE = 0.0005
 STT = 0.0001
 EXCHANGE_CHARGE = 0.00002
 SLIPPAGE = 0.0005
-TOTAL_COST = BROKERAGE + STT + EXCHANGE_CHARGE + SLIPPAGE
+TOTAL_COST_PCT = BROKERAGE + STT + EXCHANGE_CHARGE + SLIPPAGE
+
+def calculate_transaction_cost(value):
+    """Calculate transaction cost based on trade value"""
+    return value * TOTAL_COST_PCT
 
 # ==================== TICKERS ====================
 def get_ticker_universe():
@@ -99,16 +154,44 @@ def fetch_historical_data(tickers, start_date, end_date):
     print(f"    ✅ Final: {len(close_df.columns)} stocks over {len(close_df)} days")
     return close_df, volume_df
 
+# ==================== FUTURES EXPIRY ====================
+def get_expiry_date(entry_date):
+    """Get the nearest futures expiry date (assuming monthly expiry on last Thursday)"""
+    # For simplicity, use last day of month for testing
+    # In production, use actual NSE expiry calendar
+    if entry_date.month == 12:
+        expiry = entry_date.replace(year=entry_date.year + 1, month=1, day=1)
+    else:
+        expiry = entry_date.replace(month=entry_date.month + 1, day=1)
+    return expiry - timedelta(days=1)
+
+# ==================== POSITION SIZING ====================
+def calculate_position_size(price1, price2, lot1, lot2, capital=CAPITAL):
+    """Calculate position sizes based on capital and lot sizes"""
+    # Use equal capital allocation per leg (50% each)
+    capital_per_leg = capital * 0.5
+    
+    # Calculate number of lots for each leg (rounded down)
+    lots1 = max(1, int(capital_per_leg / (price1 * lot1)))
+    lots2 = max(1, int(capital_per_leg / (price2 * lot2)))
+    
+    return lots1, lots2
+
+def calculate_pnl(price_entry, price_exit, lots, lot_size):
+    """Calculate PnL for a single leg"""
+    return (price_exit - price_entry) * lots * lot_size
+
 # ==================== BACKTEST ENGINE ====================
 def run_backtest():
     print("=" * 80)
-    print(f"📊 PAIR TRADING BACKTESTER - FIXED EXIT LOGIC")
+    print("📊 PAIR TRADING BACKTESTER - PNL BASED EXITS")
     print("=" * 80)
-    print(f"📋 CONFIGURATION:")
+    print("📋 CONFIGURATION:")
     print(f"   • Z-Score Entry: ±{ZSCORE_ENTRY}")
-    print(f"   • Stop Loss SD: {STOP_LOSS_SD}")
-    print(f"   • Max Holding: {MAX_HOLDING_DAYS} days")
-    print(f"   • Total Cost: {TOTAL_COST*100:.3f}% per trade")
+    print(f"   • Profit Target: ₹{PROFIT_TARGET:,}")
+    print(f"   • Stop Loss: ₹{STOP_LOSS:,}")
+    print(f"   • Capital: ₹{CAPITAL:,}")
+    print(f"   • Years: {BACKTEST_YEARS}")
     print("=" * 80)
 
     end_date = datetime.now()
@@ -139,82 +222,79 @@ def run_backtest():
 
     for date_idx in range(start_backtest_idx, len(close_df)):
         current_date = close_df.index[date_idx]
-        if date_idx % 100 == 0:
+        if date_idx % 50 == 0:
             print(f"    Processing {current_date.strftime('%Y-%m-%d')} ({date_idx}/{len(close_df)})")
 
-        # ----- EXIT CHECKS (FIXED) -----
+        # ----- EXIT CHECKS (PNL BASED) -----
         expired_trades = []
         for trade_id, trade in active_trades.items():
-            trade['holding_days'] += 1
             try:
                 t1 = trade['ticker1']
                 t2 = trade['ticker2']
-                s1 = close_df[t1].iloc[:date_idx+1]
-                s2 = close_df[t2].iloc[:date_idx+1]
-                beta = trade['beta']
-                spread = s1.iloc[-1] - beta * s2.iloc[-1]
-                rolling_mean = trade['entry_spread']
-                rolling_std = trade['entry_std']
-                current_z = (spread - rolling_mean) / rolling_std if rolling_std != 0 else 0
-
-                entry_z = trade['entry_z']
                 
-                price1_entry = trade['entry_price1']
-                price2_entry = trade['entry_price2']
-                price1_exit = s1.iloc[-1]
-                price2_exit = s2.iloc[-1]
-
+                # Get current prices
+                price1 = close_df[t1].iloc[date_idx]
+                price2 = close_df[t2].iloc[date_idx]
+                
+                # Get lot sizes
+                lot1 = trade['lot1']
+                lot2 = trade['lot2']
+                
+                # Calculate current PnL for each leg
+                pnl1 = calculate_pnl(trade['entry_price1'], price1, trade['lots1'], lot1)
+                pnl2 = calculate_pnl(trade['entry_price2'], price2, trade['lots2'], lot2)
+                
+                # Determine action direction
                 if trade['action'] == 'BUY_SPREAD':
-                    pnl = ((price1_exit - price1_entry) / price1_entry - 
-                           (price2_exit - price2_entry) / price2_entry) * 100
+                    # LONG Ticker1, SHORT Ticker2
+                    pnl = pnl1 - pnl2
                 else:
-                    pnl = ((price1_entry - price1_exit) / price1_entry + 
-                           (price2_exit - price2_entry) / price2_entry) * 100
-
-                pnl -= TOTAL_COST * 100
-
-                # 🔥 FIXED EXIT LOGIC
+                    # SHORT Ticker1, LONG Ticker2
+                    pnl = -pnl1 + pnl2
+                
+                # Apply transaction costs (entry already paid, exit now)
+                exit_value = abs(price1 * lot1 * trade['lots1']) + abs(price2 * lot2 * trade['lots2'])
+                pnl -= calculate_transaction_cost(exit_value)
+                
+                # Check exit conditions
                 exit_reason = None
-                exit_z = current_z
-
-                # Check if Z moved TOWARD zero (profit) but didn't cross it
-                if (entry_z > 0 and current_z > 0 and current_z < entry_z) or \
-                   (entry_z < 0 and current_z < 0 and current_z > entry_z):
-                    # Partial profit - Z moved toward mean
-                    exit_reason = "PARTIAL_PROFIT"
-                    exit_z = current_z
-                # Check if Z crossed zero
-                elif (entry_z > 0 and current_z <= 0) or (entry_z < 0 and current_z >= 0):
-                    exit_reason = "Z_TO_ZERO"
-                    exit_z = 0
-                # Check if Z moved AWAY from entry (loss)
-                elif abs(current_z - entry_z) >= STOP_LOSS_SD:
+                
+                # 1. Profit Target
+                if pnl >= PROFIT_TARGET:
+                    exit_reason = "TARGET"
+                # 2. Stop Loss
+                elif pnl <= -STOP_LOSS:
                     exit_reason = "STOP_LOSS"
-                # Check max holding
-                elif trade['holding_days'] >= MAX_HOLDING_DAYS:
-                    exit_reason = "MAX_HOLDING"
-
+                # 3. Futures Expiry
+                elif current_date >= trade['expiry_date']:
+                    exit_reason = "EXPIRY"
+                
                 if exit_reason:
                     trade['exit_date'] = current_date
-                    trade['exit_z'] = exit_z
+                    trade['exit_price1'] = price1
+                    trade['exit_price2'] = price2
                     trade['pnl'] = pnl
-                    trade['exit_price1'] = price1_exit
-                    trade['exit_price2'] = price2_exit
                     trade['exit_reason'] = exit_reason
+                    # Store Z-score for reporting only (not used for exit)
+                    trade['exit_z'] = 0  # Not used
                     expired_trades.append(trade_id)
                     trades.append(trade)
-            except:
+                    
+            except Exception as e:
+                # Force exit on error
                 trade['exit_date'] = current_date
-                trade['exit_z'] = trade['entry_z']
+                trade['exit_price1'] = close_df[trade['ticker1']].iloc[date_idx]
+                trade['exit_price2'] = close_df[trade['ticker2']].iloc[date_idx]
                 trade['pnl'] = 0
                 trade['exit_reason'] = "ERROR"
+                trade['exit_z'] = 0
                 expired_trades.append(trade_id)
                 trades.append(trade)
 
         for trade_id in expired_trades:
             del active_trades[trade_id]
 
-        # ----- ENTRY SCAN -----
+        # ----- ENTRY SCAN (IDENTICAL TO SCANNER) -----
         close_subset = close_df.iloc[:date_idx+1]
         volume_subset = volume_df.iloc[:date_idx+1]
         
@@ -227,9 +307,11 @@ def run_backtest():
                 if pair_key in active_trades:
                     continue
 
+                # Sector filter is ON (handled inside analyzer)
                 result, stage = analyzer.analyze_pair(t1, t2, close_subset, volume_subset)
                 filter_counts['Total'] += 1
                 
+                # Entry only when Entry_Status == "✅ ENTRY" (identical to scanner)
                 if result is not None and result['Entry_Status'] == "✅ ENTRY":
                     filter_counts['Passed'] += 1
                     qualified_pairs.append(result)
@@ -237,6 +319,7 @@ def run_backtest():
                     if stage in filter_counts:
                         filter_counts[stage] += 1
 
+        # Enter new trades
         for pair in qualified_pairs:
             pair_key = f"{pair['Ticker1']}_{pair['Ticker2']}"
             if pair_key in active_trades:
@@ -247,6 +330,20 @@ def run_backtest():
             
             price1 = close_df[pair['Ticker1']].iloc[date_idx]
             price2 = close_df[pair['Ticker2']].iloc[date_idx]
+            
+            # Get lot sizes
+            lot1 = get_lot_size(pair['Ticker1'])
+            lot2 = get_lot_size(pair['Ticker2'])
+            
+            # Calculate position sizes
+            lots1, lots2 = calculate_position_size(price1, price2, lot1, lot2)
+            
+            # Calculate entry transaction cost
+            entry_value = abs(price1 * lot1 * lots1) + abs(price2 * lot2 * lots2)
+            entry_cost = calculate_transaction_cost(entry_value)
+            
+            # Calculate initial PnL (negative due to costs)
+            initial_pnl = -entry_cost
             
             trade = {
                 'ticker1': pair['Ticker1'],
@@ -261,22 +358,35 @@ def run_backtest():
                 'action': action,
                 'correlation': pair['Correlation'],
                 'net_score': pair['Net_Score'],
-                'holding_days': 0,
+                'lots1': lots1,
+                'lots2': lots2,
+                'lot1': lot1,
+                'lot2': lot2,
+                'expiry_date': get_expiry_date(current_date),
                 'exit_date': None,
                 'exit_z': None,
-                'pnl': None,
                 'exit_price1': None,
                 'exit_price2': None,
-                'exit_reason': None
+                'pnl': initial_pnl,
+                'exit_reason': None,
+                'holding_days': 0
             }
             active_trades[pair_key] = trade
 
-    # Close remaining
+    # Close any remaining active trades at the end
     for trade in active_trades.values():
         trade['exit_date'] = close_df.index[-1]
-        trade['exit_z'] = trade['entry_z']
-        trade['pnl'] = 0
+        trade['exit_price1'] = close_df[trade['ticker1']].iloc[-1]
+        trade['exit_price2'] = close_df[trade['ticker2']].iloc[-1]
         trade['exit_reason'] = "END_OF_BACKTEST"
+        trade['exit_z'] = 0
+        # Calculate final PnL
+        pnl1 = calculate_pnl(trade['entry_price1'], trade['exit_price1'], trade['lots1'], trade['lot1'])
+        pnl2 = calculate_pnl(trade['entry_price2'], trade['exit_price2'], trade['lots2'], trade['lot2'])
+        if trade['action'] == 'BUY_SPREAD':
+            trade['pnl'] = pnl1 - pnl2
+        else:
+            trade['pnl'] = -pnl1 + pnl2
         trades.append(trade)
 
     # ===== ANALYZE =====
@@ -292,6 +402,9 @@ def run_backtest():
         df_trades['entry_date'] = df_trades['entry_date'].dt.tz_localize(None)
     if 'exit_date' in df_trades.columns:
         df_trades['exit_date'] = df_trades['exit_date'].dt.tz_localize(None)
+    
+    # Calculate holding days
+    df_trades['holding_days'] = (df_trades['exit_date'] - df_trades['entry_date']).dt.days
 
     winning = df_trades[df_trades['pnl'] > 0]
     losing = df_trades[df_trades['pnl'] < 0]
@@ -318,11 +431,12 @@ def run_backtest():
     df_trades['drawdown'] = df_trades['cumulative'] - df_trades['running_max']
     max_drawdown = df_trades['drawdown'].min()
 
+    # Sharpe ratio using daily returns (approximate)
     daily_returns = df_trades['pnl'] / df_trades['holding_days']
     sharpe = daily_returns.mean() / daily_returns.std() * np.sqrt(252) if daily_returns.std() > 0 else 0
 
     avg_z_entry = df_trades['entry_z'].mean()
-    avg_z_exit = df_trades['exit_z'].mean()
+    avg_z_exit = df_trades['exit_z'].mean() if 'exit_z' in df_trades.columns else 0
 
     # ===== DEBUG =====
     if DEBUG_MODE:
@@ -355,23 +469,23 @@ def run_backtest():
     results_df = pd.DataFrame({
         'Metric': [
             'Total Trades', 'Winning Trades', 'Losing Trades', 'Win Rate (%)',
-            'Average Return (%)', 'Average Win (%)', 'Average Loss (%)',
-            'Average Holding Days', 'Maximum Drawdown (%)', 'Profit Factor',
-            'Sharpe Ratio', 'Expectancy (%)', 'Average Z Entry', 'Average Z Exit',
-            'Largest Winner (%)', 'Largest Loser (%)'
+            'Average Return (₹)', 'Average Win (₹)', 'Average Loss (₹)',
+            'Average Holding Days', 'Maximum Drawdown (₹)', 'Profit Factor',
+            'Sharpe Ratio', 'Expectancy (₹)', 'Average Z Entry',
+            'Largest Winner (₹)', 'Largest Loser (₹)'
         ],
         'Value': [
             total, wins, losses, round(win_rate, 2),
             round(avg_return, 2), round(avg_win, 2), round(avg_loss, 2),
             round(avg_holding, 2), round(max_drawdown, 2),
             round(profit_factor, 2), round(sharpe, 2), round(expectancy, 2),
-            round(avg_z_entry, 2), round(avg_z_exit, 2),
-            round(largest_winner, 2), round(largest_loser, 2)
+            round(avg_z_entry, 2), round(largest_winner, 2), round(largest_loser, 2)
         ]
     })
     results_df.to_excel(f"{output_dir}/backtest_results.xlsx", index=False)
     print(f"    ✓ backtest_results.xlsx")
 
+    # Pair performance
     pair_perf = df_trades.groupby(['ticker1', 'ticker2']).agg({
         'pnl': ['count', 'sum', 'mean'],
         'holding_days': 'mean'
@@ -381,6 +495,14 @@ def run_backtest():
     pair_perf.to_excel(f"{output_dir}/backtest_summary.xlsx")
     print(f"    ✓ backtest_summary.xlsx")
 
+    # Exit reason analysis
+    exit_stats = df_trades.groupby('exit_reason').agg({
+        'pnl': ['count', 'sum', 'mean']
+    }).round(2)
+    exit_stats.columns = ['Trades', 'Total_PnL', 'Avg_PnL']
+    exit_stats.to_excel(f"{output_dir}/exit_analysis.xlsx")
+    print(f"    ✓ exit_analysis.xlsx")
+
     # ===== SUMMARY =====
     print("\n" + "=" * 80)
     print("📈 BACKTEST COMPLETE!")
@@ -389,12 +511,15 @@ def run_backtest():
     print(f"    Winning Trades: {wins}")
     print(f"    Losing Trades: {losses}")
     print(f"    Win Rate: {win_rate:.2f}%")
-    print(f"    Average Return: {avg_return:.2f}%")
+    print(f"    Average Return: ₹{avg_return:,.2f}")
     print(f"    Profit Factor: {profit_factor:.2f}")
     print(f"    Sharpe Ratio: {sharpe:.2f}")
-    print(f"    Max Drawdown: {max_drawdown:.2f}%")
+    print(f"    Max Drawdown: ₹{max_drawdown:,.2f}")
     print(f"    Avg Holding Days: {avg_holding:.2f}")
     print("=" * 80)
+
+    print("\n📊 EXIT REASON BREAKDOWN:")
+    print(exit_stats.to_string())
 
     if not pair_perf.empty:
         print("\n📈 TOP 10 PERFORMING PAIRS:")
