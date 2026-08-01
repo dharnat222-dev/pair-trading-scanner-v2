@@ -17,82 +17,62 @@ except ImportError:
 class AngelAPI:
     def __init__(self):
         print("🔧 [angel_api] __init__ START", flush=True)
-        
         if SmartConnect is None:
             raise ImportError("SmartConnect not available")
         
-        print("🔧 [angel_api] Reading environment variables...", flush=True)
         self.api_key = os.getenv('ANGEL_API_KEY')
         self.client_id = os.getenv('ANGEL_CLIENT_ID')
         self.password = os.getenv('ANGEL_PASSWORD')
         self.totp_secret = os.getenv('ANGEL_TOTP_SECRET')
         
-        print(f"🔑 [angel_api] API_KEY = {'OK' if self.api_key else 'MISSING'}", flush=True)
-        print(f"🔑 [angel_api] CLIENT_ID = {'OK' if self.client_id else 'MISSING'}", flush=True)
-        print(f"🔑 [angel_api] PASSWORD = {'OK' if self.password else 'MISSING'}", flush=True)
-        print(f"🔑 [angel_api] TOTP = {'OK' if self.totp_secret else 'MISSING'}", flush=True)
+        print(f"🔑 API_KEY = {'OK' if self.api_key else 'MISSING'}", flush=True)
+        print(f"🔑 CLIENT_ID = {'OK' if self.client_id else 'MISSING'}", flush=True)
+        print(f"🔑 PASSWORD = {'OK' if self.password else 'MISSING'}", flush=True)
+        print(f"🔑 TOTP = {'OK' if self.totp_secret else 'MISSING'}", flush=True)
         
-        if not self.api_key:
-            raise ValueError("ANGEL_API_KEY missing")
-        if not self.client_id:
-            raise ValueError("ANGEL_CLIENT_ID missing")
-        if not self.password:
-            raise ValueError("ANGEL_PASSWORD missing")
-        if not self.totp_secret:
-            print("⚠️ [angel_api] ANGEL_TOTP_SECRET missing - 2FA may fail", flush=True)
+        if not self.api_key or not self.client_id or not self.password:
+            raise ValueError("Missing required credentials")
         
-        print("🔧 [angel_api] Creating SmartConnect instance...", flush=True)
         self.obj = SmartConnect(api_key=self.api_key)
         self.is_login = False
         self.token_map = None
         self.expiry_map = None
         self.cache_file = "instrument_cache.pkl"
         
+        # Detect available historical method
+        self._historical_method = None
         print("✅ [angel_api] __init__ COMPLETE", flush=True)
 
     def login(self):
-        print("🔐 [angel_api] login() START", flush=True)
         if self.is_login:
-            print("✅ [angel_api] Already logged in", flush=True)
             return True
-        
         try:
-            print("🔐 [angel_api] Generating TOTP...", flush=True)
             totp_value = None
             if self.totp_secret:
                 try:
                     import pyotp
                     totp_value = pyotp.TOTP(self.totp_secret).now()
-                    print(f"🔑 [angel_api] TOTP generated: {totp_value}", flush=True)
+                    print(f"🔑 TOTP: {totp_value}", flush=True)
                 except Exception as e:
-                    print(f"⚠️ [angel_api] TOTP generation failed: {e}", flush=True)
-            else:
-                print("⚠️ [angel_api] No TOTP secret, trying without 2FA", flush=True)
+                    print(f"⚠️ TOTP error: {e}", flush=True)
             
-            print("🔐 [angel_api] Calling generateSession...", flush=True)
             response = self.obj.generateSession(
                 clientCode=self.client_id,
                 password=self.password,
                 totp=totp_value
             )
-            print(f"🔐 [angel_api] generateSession response status: {response.get('status')}", flush=True)
-            
             if response.get('status'):
                 self.is_login = True
-                print("✅ [angel_api] Login successful", flush=True)
+                print("✅ Login successful", flush=True)
                 return True
             else:
-                print(f"❌ [angel_api] Login failed: {response}", flush=True)
+                print(f"❌ Login failed: {response}", flush=True)
                 return False
-                
         except Exception as e:
-            print(f"❌ [angel_api] Login exception: {e}", flush=True)
+            print(f"❌ Login exception: {e}", flush=True)
             return False
 
     def _build_token_dictionary(self):
-        """Build token dictionary lazily (only when needed)"""
-        print("📥 [angel_api] _build_token_dictionary() START", flush=True)
-        
         if os.path.exists(self.cache_file):
             try:
                 import pickle
@@ -100,12 +80,12 @@ class AngelAPI:
                     data = pickle.load(f)
                     self.token_map = data['token_map']
                     self.expiry_map = data['expiry_map']
-                print(f"✅ [angel_api] Token dictionary loaded from cache: {len(self.token_map)} symbols", flush=True)
+                print(f"✅ Loaded {len(self.token_map)} symbols from cache", flush=True)
                 return
-            except Exception as e:
-                print(f"⚠️ [angel_api] Cache load failed: {e}", flush=True)
+            except:
+                pass
         
-        print("📥 [angel_api] Downloading instrument master from Angel One...", flush=True)
+        # Download from Angel One
         try:
             if hasattr(self.obj, 'get_instrument_list'):
                 df = self.obj.get_instrument_list(exchange="NFO")
@@ -114,17 +94,12 @@ class AngelAPI:
                 resp = requests.get(url, timeout=30)
                 data = resp.json()
                 df = pd.DataFrame(data)
-            
             if df is None or df.empty:
-                print("❌ [angel_api] Failed to get instrument master", flush=True)
                 return
-            
-            futures_df = df[(df['exch_seg'] == 'NFO') & (df['instrumenttype'] == 'FUTSTK')].copy()
-            print(f"📊 [angel_api] Found {len(futures_df)} futures stocks", flush=True)
-            
+            futures = df[(df['exch_seg'] == 'NFO') & (df['instrumenttype'] == 'FUTSTK')].copy()
             token_map = {}
             expiry_map = {}
-            for _, row in futures_df.iterrows():
+            for _, row in futures.iterrows():
                 symbol = row.get('name', row.get('symbol'))
                 token = row.get('token')
                 expiry = row.get('expiry')
@@ -132,41 +107,67 @@ class AngelAPI:
                     token_map[symbol] = token
                     if expiry:
                         expiry_map[symbol] = expiry
-            
             self.token_map = token_map
             self.expiry_map = expiry_map
-            
-            try:
-                import pickle
-                with open(self.cache_file, 'wb') as f:
-                    pickle.dump({'token_map': token_map, 'expiry_map': expiry_map}, f)
-                print(f"✅ [angel_api] Token dictionary built and cached: {len(token_map)} symbols", flush=True)
-            except Exception as e:
-                print(f"⚠️ [angel_api] Could not save cache: {e}", flush=True)
-            
+            import pickle
+            with open(self.cache_file, 'wb') as f:
+                pickle.dump({'token_map': token_map, 'expiry_map': expiry_map}, f)
+            print(f"✅ Built token map: {len(token_map)} symbols", flush=True)
         except Exception as e:
-            print(f"❌ [angel_api] Error building token dictionary: {e}", flush=True)
+            print(f"❌ Instrument download error: {e}", flush=True)
+
+    def _call_historical(self, params):
+        """Try both getHistoricalData and getCandleData."""
+        if self._historical_method is None:
+            # Detect available method
+            if hasattr(self.obj, 'getCandleData'):
+                self._historical_method = 'getCandleData'
+            elif hasattr(self.obj, 'getHistoricalData'):
+                self._historical_method = 'getHistoricalData'
+            else:
+                # Fallback: check all methods
+                methods = [m for m in dir(self.obj) if 'candle' in m.lower() or 'historical' in m.lower()]
+                if methods:
+                    self._historical_method = methods[0]
+                else:
+                    print("❌ No candle/historical method found!", flush=True)
+                    return None
+        
+        if not self._historical_method:
+            return None
+        
+        try:
+            method = getattr(self.obj, self._historical_method)
+            if self._historical_method == 'getCandleData':
+                # Note: getCandleData may require different params.
+                # Usually: getCandleData(exchange, symboltoken, interval, fromdate, todate)
+                # We'll adapt:
+                return method(
+                    exchange=params['exchange'],
+                    symboltoken=params['symboltoken'],
+                    interval=params['interval'],
+                    fromdate=params['fromdate'],
+                    todate=params['todate']
+                )
+            else:
+                return method(**params)
+        except Exception as e:
+            print(f"⚠️ Historical call failed: {e}", flush=True)
+            return None
 
     def get_historical_data(self, symbol, exchange="NFO", interval="ONE_DAY", 
-                            from_date=None, to_date=None, max_retries=1):
-        print(f"📊 [angel_api] get_historical_data() for {symbol} START", flush=True)
-        
+                            from_date=None, to_date=None, max_retries=2):
         if not self.is_login:
-            print("🔐 [angel_api] Not logged in, logging in now...", flush=True)
             if not self.login():
-                print("❌ [angel_api] Login failed", flush=True)
                 return pd.DataFrame()
-        
         if self.token_map is None:
-            print("📥 [angel_api] Token map not loaded, building now...", flush=True)
             self._build_token_dictionary()
             if self.token_map is None:
-                print("❌ [angel_api] Token map still None", flush=True)
                 return pd.DataFrame()
         
         token = self.token_map.get(symbol)
         if token is None:
-            print(f"⚠️ [angel_api] {symbol}: Token not found", flush=True)
+            print(f"⚠️ {symbol}: Token not found", flush=True)
             return pd.DataFrame()
         
         if from_date is None:
@@ -174,22 +175,18 @@ class AngelAPI:
         if to_date is None:
             to_date = datetime.now().strftime("%Y-%m-%d")
         
+        params = {
+            'exchange': exchange,
+            'symboltoken': token,
+            'fromdate': from_date,
+            'todate': to_date,
+            'interval': interval
+        }
+        
         for attempt in range(max_retries):
             try:
-                print(f"📊 [angel_api] Fetching {symbol} (token={token})...", flush=True)
-                params = {
-                    'exchange': exchange,
-                    'symboltoken': token,
-                    'fromdate': from_date,
-                    'todate': to_date,
-                    'interval': interval
-                }
-                if hasattr(self.obj, 'getHistoricalData'):
-                    data = self.obj.getHistoricalData(**params)
-                else:
-                    print(f"⚠️ [angel_api] getHistoricalData method not found", flush=True)
-                    return pd.DataFrame()
-                
+                print(f"📊 {symbol} (token={token})...", flush=True)
+                data = self._call_historical(params)
                 if data and 'data' in data:
                     df = pd.DataFrame(data['data'])
                     if not df.empty:
@@ -203,23 +200,27 @@ class AngelAPI:
                         rename_existing = {k: v for k, v in rename_map.items() if k in df.columns}
                         if rename_existing:
                             df.rename(columns=rename_existing, inplace=True)
-                        print(f"✅ [angel_api] {symbol}: {len(df)} rows fetched", flush=True)
+                        print(f"✅ {symbol}: {len(df)} rows", flush=True)
                         return df
-                print(f"⚠️ [angel_api] {symbol}: No data returned", flush=True)
+                print(f"⚠️ {symbol}: No data or empty", flush=True)
                 return pd.DataFrame()
             except Exception as e:
-                print(f"⚠️ [angel_api] Attempt {attempt+1} error for {symbol}: {e}", flush=True)
-                if attempt < max_retries - 1:
-                    time.sleep(0.5)
+                error_msg = str(e)
+                if 'rate' in error_msg.lower() or 'access' in error_msg.lower():
+                    print(f"⚠️ Rate limit for {symbol}, retry {attempt+1}/{max_retries}...", flush=True)
+                    time.sleep(1 + attempt * 0.5)  # backoff
                     continue
-                return pd.DataFrame()
+                else:
+                    print(f"❌ {symbol}: {error_msg[:80]}", flush=True)
+                    if attempt == max_retries - 1:
+                        return pd.DataFrame()
+                    time.sleep(0.5)
         return pd.DataFrame()
 
     def logout(self):
         try:
-            if self.obj:
-                self.obj.logout()
+            self.obj.logout()
             self.is_login = False
-            print("✅ [angel_api] Logged out", flush=True)
+            print("✅ Logged out", flush=True)
         except:
             pass
