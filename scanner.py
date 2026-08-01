@@ -259,10 +259,25 @@ def main():
 
     print(f"\n✅ Loaded {len(close_prices.columns)} stocks", flush=True)
     print(f"\n🔍 Data Shape: Rows={len(close_prices)}, Columns={len(close_prices.columns)}", flush=True)
+expected = set(TICKERS)
+loaded = set(close_prices.columns)
 
-    tickers = list(close_prices.columns)
-    if len(tickers) < 2:
-        print("❌ Need at least 2 stocks", flush=True)
+missing = sorted(expected - loaded)
+
+print(f"\n📊 Expected Stocks : {len(expected)}", flush=True)
+print(f"📊 Loaded Stocks   : {len(loaded)}", flush=True)
+print(f"📊 Missing Stocks  : {len(missing)}", flush=True)
+
+if missing:
+    print("❌ Missing Symbols:", flush=True)
+    for s in missing:
+        print(f"   - {s}", 
+flush=True)
+
+tickers = 
+    list(close_prices.columns)
+if len(tickers) < 2:
+    print("❌ Need at least 2 stocks", flush=True)
         return
 
     pairs = [(tickers[i], tickers[j]) for i in range(len(tickers)) for j in range(i+1, len(tickers))]
