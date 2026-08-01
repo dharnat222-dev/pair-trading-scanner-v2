@@ -128,7 +128,7 @@ def send_telegram_alert(pairs_df, alert_type="ENTRY"):
     message += f"\n{footer}"
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
     payload = {'chat_id': TELEGRAM_CHAT_ID, 'text': message, 'parse_mode': 'Markdown'}
-   try:
+    try:
     response = requests.post(url, data=payload, timeout=10)
 
     print(f"Status Code: {response.status_code}", flush=True)
