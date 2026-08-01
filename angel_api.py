@@ -13,7 +13,7 @@ try:
     from SmartApi import SmartConnect
     print("✅ [angel_api] SmartConnect imported successfully", flush=True)
 except ImportError:
-    print("❌ [angel_api] SmartConnect not found.", flush=True)
+    print("❌ [angel_api] SmartConnect not found. Please install smartapi-python==2.0.0", flush=True)
     SmartConnect = None
 
 class AngelAPI:
@@ -35,6 +35,7 @@ class AngelAPI:
         if not self.api_key or not self.client_id or not self.password:
             raise ValueError("Missing credentials")
         
+        # v2.0.0 - SmartConnect(api_key)
         self.obj = SmartConnect(api_key=self.api_key)
         self.is_login = False
         self.token_map = None
@@ -58,6 +59,7 @@ class AngelAPI:
                 except Exception as e:
                     print(f"⚠️ TOTP error: {e}", flush=True)
             
+            # v2.0.0 generateSession
             response = self.obj.generateSession(
                 clientCode=self.client_id,
                 password=self.password,
@@ -141,7 +143,7 @@ class AngelAPI:
         if to_date is None:
             to_date = datetime.now().strftime("%Y-%m-%d")
         
-        # ========== 1) Try SDK getCandleData (pass a single dict) ==========
+        # ========== Use SDK getCandleData (v2.0.0) ==========
         if hasattr(self.obj, 'getCandleData'):
             historic_params = {
                 "exchange": exchange,
@@ -152,7 +154,7 @@ class AngelAPI:
             }
             for attempt in range(max_retries):
                 try:
-                    print(f"📊 {symbol} (token={token}) via SDK...", flush=True)
+                    print(f"📊 {symbol} (token={token}) via SDK v2...", flush=True)
                     data = self.obj.getCandleData(historic_params)
                     if data and 'data' in data:
                         df = pd.DataFrame(data['data'])
@@ -167,10 +169,10 @@ class AngelAPI:
                             rename_existing = {k: v for k, v in rename_map.items() if k in df.columns}
                             if rename_existing:
                                 df.rename(columns=rename_existing, inplace=True)
-                            print(f"✅ {symbol}: {len(df)} rows (SDK)", flush=True)
+                            print(f"✅ {symbol}: {len(df)} rows (SDK v2)", flush=True)
                             return df
                         else:
-                            print(f"⚠️ {symbol}: Empty data (SDK)", flush=True)
+                            print(f"⚠️ {symbol}: Empty data", flush=True)
                             return pd.DataFrame()
                     else:
                         print(f"⚠️ {symbol}: SDK returned no data", flush=True)
@@ -183,82 +185,65 @@ class AngelAPI:
                         continue
                     else:
                         print(f"❌ SDK error for {symbol}: {e}", flush=True)
-                        # If SDK fails, try REST fallback
-                        break
-            # If SDK fails, fallback to REST
-            print(f"⚠️ SDK failed, using REST fallback for {symbol}", flush=True)
-        # ========== 2) REST fallback ==========
-        url = "https://apiconnect.angelone.in/rest/secure/angelbroking/historical/v1/getCandleData"
-        headers = {
-            "Authorization": f"Bearer {self.auth_token}",
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-            "X-PrivateKey": self.api_key,
-            "X-SourceID": "WEB",
-            "X-ClientLocalIP": "127.0.0.1",
-            "X-ClientPublicIP": "127.0.0.1",
-            "X-MACAddress": "00:00:00:00:00:00",
-            "X-UserType": "USER",
-            "X-ClientCode": self.client_id,   # <-- IMPORTANT!
-            "X-FeedToken": self.feed_token or ""
-        }
-        payload = {
-            "exchange": exchange,
-            "symboltoken": token,
-            "interval": interval,
-            "fromdate": from_date,
-            "todate": to_date
-        }
-        for attempt in range(max_retries):
-            try:
-                print(f"📊 {symbol} (token={token}) via REST...", flush=True)
-                resp = requests.post(url, headers=headers, json=payload, timeout=15)
-                if resp.status_code == 200:
-                    data = resp.json()
-                    if data.get('status') and 'data' in data:
-                        df = pd.DataFrame(data['data'])
-                        if not df.empty:
-                            if 'datetime' in df.columns:
+                        # If SDK fails, fallback to REST (but we know REST fails with Invalid Token)
+                        # So we just return empty after trying once
+                        return pd.DataFrame()
+        # If no getCandleData, fallback to REST
+        else:
+            print("⚠️ SDK getCandleData not available, using REST (may fail)", flush=True)
+            url = "https://apiconnect.angelone.in/rest/secure/angelbroking/historical/v1/getCandleData"
+            headers = {
+                "Authorization": f"Bearer {self.auth_token}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "X-PrivateKey": self.api_key,
+                "X-SourceID": "WEB",
+                "X-ClientLocalIP": "127.0.0.1",
+                "X-ClientPublicIP": "127.0.0.1",
+                "X-MACAddress": "00:00:00:00:00:00",
+                "X-UserType": "USER",
+                "X-ClientCode": self.client_id,
+                "X-FeedToken": self.feed_token or ""
+            }
+            payload = {
+                "exchange": exchange,
+                "symboltoken": token,
+                "interval": interval,
+                "fromdate": from_date,
+                "todate": to_date
+            }
+            for attempt in range(max_retries):
+                try:
+                    resp = requests.post(url, headers=headers, json=payload, timeout=15)
+                    if resp.status_code == 200:
+                        data = resp.json()
+                        if data.get('status') and 'data' in data:
+                            df = pd.DataFrame(data['data'])
+                            if not df.empty:
                                 df['datetime'] = pd.to_datetime(df['datetime'])
                                 df.set_index('datetime', inplace=True)
-                            elif 'time' in df.columns:
-                                df['time'] = pd.to_datetime(df['time'])
-                                df.set_index('time', inplace=True)
-                            rename_map = {
-                                'open': 'open', 'high': 'high', 
-                                'low': 'low', 'close': 'close', 
-                                'volume': 'volume'
-                            }
-                            rename_existing = {k: v for k, v in rename_map.items() if k in df.columns}
-                            if rename_existing:
-                                df.rename(columns=rename_existing, inplace=True)
-                            print(f"✅ {symbol}: {len(df)} rows (REST)", flush=True)
-                            return df
+                                rename_map = {
+                                    'open': 'open', 'high': 'high', 
+                                    'low': 'low', 'close': 'close', 
+                                    'volume': 'volume'
+                                }
+                                rename_existing = {k: v for k, v in rename_map.items() if k in df.columns}
+                                if rename_existing:
+                                    df.rename(columns=rename_existing, inplace=True)
+                                print(f"✅ {symbol}: {len(df)} rows (REST)", flush=True)
+                                return df
+                            else:
+                                print(f"⚠️ {symbol}: Empty data (REST)", flush=True)
+                                return pd.DataFrame()
                         else:
-                            print(f"⚠️ {symbol}: Empty data (REST)", flush=True)
+                            print(f"⚠️ {symbol}: API error - {data.get('message', 'Unknown')}", flush=True)
                             return pd.DataFrame()
                     else:
-                        print(f"⚠️ {symbol}: API error - {data.get('message', 'Unknown')}", flush=True)
+                        print(f"⚠️ {symbol}: HTTP {resp.status_code}", flush=True)
                         return pd.DataFrame()
-                elif resp.status_code == 429 or 'rate' in resp.text.lower():
-                    print(f"⚠️ Rate limit, retry {attempt+1}/{max_retries}...", flush=True)
-                    time.sleep(1 + attempt * 0.5)
-                    continue
-                elif resp.status_code == 401:
-                    print("⚠️ Token expired, re-logging...", flush=True)
-                    self.is_login = False
-                    self.login()
-                    headers["Authorization"] = f"Bearer {self.auth_token}"
-                    continue
-                else:
-                    print(f"⚠️ {symbol}: HTTP {resp.status_code}", flush=True)
-                    print(f"    Response: {resp.text[:200]}", flush=True)
+                except Exception as e:
+                    print(f"❌ {symbol}: {str(e)[:80]}", flush=True)
                     return pd.DataFrame()
-            except Exception as e:
-                print(f"❌ {symbol}: {str(e)[:80]}", flush=True)
-                if attempt == max_retries - 1:
-                    return pd.DataFrame()
-                time.sleep(0.5)
         return pd.DataFrame()
 
     def logout(self):
