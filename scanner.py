@@ -7,6 +7,7 @@ Professional Pair Trading Scanner V17.2 - FUTURES DATA
 - WAIT pairs show BUY/SELL direction
 - Runs once and exits
 - NO yfinance fallback
+- DEBUG: Shows first 20 tickers and sector map test
 """
 
 import pandas as pd
@@ -222,6 +223,18 @@ def main():
         return
 
     print(f"\n✅ Loaded {len(close_prices.columns)} stocks")
+    
+    # ========== DEBUG: Show first 20 tickers ==========
+    print("🔍 First 20 tickers from Angel API:")
+    ticker_list = close_prices.columns.tolist()
+    print(ticker_list[:20])
+    
+    # ========== DEBUG: Test sector map ==========
+    print("\n🔍 Testing sector map for first 10 tickers:")
+    for ticker in ticker_list[:10]:
+        sector = get_sector(ticker + ".NS")
+        print(f"   {ticker}.NS → Sector: {sector}")
+    
     tickers = list(close_prices.columns)
 
     if len(tickers) < 2:
