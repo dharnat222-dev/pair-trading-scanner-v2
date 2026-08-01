@@ -2,6 +2,7 @@ import pandas as pd
 import os
 import time
 import requests
+import json
 import pickle
 from datetime import datetime, timedelta
 import warnings
@@ -39,6 +40,10 @@ class AngelAPI:
         self.token_map = None
         self.expiry_map = None
         self.cache_file = "instrument_cache.pkl"
+        self.auth_token = None
+        self.refresh_token = None
+        self.feed_token = None
+        
         print("✅ [angel_api] __init__ COMPLETE", flush=True)
 
     def login(self):
@@ -61,6 +66,10 @@ class AngelAPI:
             )
             if response.get('status'):
                 self.is_login = True
+                data = response.get('data', {})
+                self.auth_token = data.get('jwtToken')
+                self.refresh_token = data.get('refreshToken')
+                self.feed_token = data.get('feedToken')
                 print("✅ Login successful", flush=True)
                 self._build_token_dictionary()
                 return True
@@ -84,7 +93,6 @@ class AngelAPI:
                 pass
         
         try:
-            # Download instrument master
             if hasattr(self.obj, 'get_instrument_list'):
                 df = self.obj.get_instrument_list(exchange="NFO")
             else:
@@ -133,8 +141,23 @@ class AngelAPI:
         if to_date is None:
             to_date = datetime.now().strftime("%Y-%m-%d")
         
-        # Prepare params for getCandleData (historicDataParams object)
-        historic_params = {
+        # CORRECT URL (angelone.in)
+        url = "https://apiconnect.angelone.in/rest/secure/angelbroking/historical/v1/getCandleData"
+        
+        # CORRECT HEADERS
+        headers = {
+            "Authorization": f"Bearer {self.auth_token}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "X-PrivateKey": self.api_key,
+            "X-SourceID": "WEB",
+            "X-ClientLocalIP": "127.0.0.1",
+            "X-ClientPublicIP": "127.0.0.1",
+            "X-MACAddress": "00:00:00:00:00:00",
+            "X-UserType": "USER"
+        }
+        
+        payload = {
             "exchange": exchange,
             "symboltoken": token,
             "interval": interval,
@@ -145,36 +168,59 @@ class AngelAPI:
         for attempt in range(max_retries):
             try:
                 print(f"📊 {symbol} (token={token})...", flush=True)
-                # Call SDK getCandleData with the params dict
-                data = self.obj.getCandleData(historic_params)
-                if data and 'data' in data:
-                    df = pd.DataFrame(data['data'])
-                    if not df.empty:
-                        df['datetime'] = pd.to_datetime(df['datetime'])
-                        df.set_index('datetime', inplace=True)
-                        rename_map = {
-                            'open': 'open', 'high': 'high', 
-                            'low': 'low', 'close': 'close', 
-                            'volume': 'volume'
-                        }
-                        rename_existing = {k: v for k, v in rename_map.items() if k in df.columns}
-                        if rename_existing:
-                            df.rename(columns=rename_existing, inplace=True)
-                        print(f"✅ {symbol}: {len(df)} rows", flush=True)
-                        return df
-                print(f"⚠️ {symbol}: No data or empty", flush=True)
-                return pd.DataFrame()
-            except Exception as e:
-                error_msg = str(e).lower()
-                if 'rate' in error_msg or 'access' in error_msg:
-                    print(f"⚠️ Rate limit for {symbol}, retry {attempt+1}/{max_retries}...", flush=True)
+                resp = requests.post(url, headers=headers, json=payload, timeout=15)
+                
+                # ========== DEBUG: Status, Text, Headers ==========
+                print(f"    Status: {resp.status_code}", flush=True)
+                print(f"    Response: {resp.text[:500]}", flush=True)
+                print(f"    Headers: {dict(resp.headers)}", flush=True)
+                # ================================================
+                
+                if resp.status_code == 200:
+                    data = resp.json()
+                    if data.get('status') and 'data' in data:
+                        df = pd.DataFrame(data['data'])
+                        if not df.empty:
+                            if 'datetime' in df.columns:
+                                df['datetime'] = pd.to_datetime(df['datetime'])
+                                df.set_index('datetime', inplace=True)
+                            elif 'time' in df.columns:
+                                df['time'] = pd.to_datetime(df['time'])
+                                df.set_index('time', inplace=True)
+                            rename_map = {
+                                'open': 'open', 'high': 'high', 
+                                'low': 'low', 'close': 'close', 
+                                'volume': 'volume'
+                            }
+                            rename_existing = {k: v for k, v in rename_map.items() if k in df.columns}
+                            if rename_existing:
+                                df.rename(columns=rename_existing, inplace=True)
+                            print(f"✅ {symbol}: {len(df)} rows", flush=True)
+                            return df
+                        else:
+                            print(f"⚠️ {symbol}: Empty data", flush=True)
+                            return pd.DataFrame()
+                    else:
+                        print(f"⚠️ {symbol}: API error - {data.get('message', 'Unknown')}", flush=True)
+                        return pd.DataFrame()
+                elif resp.status_code == 429 or 'rate' in resp.text.lower():
+                    print(f"⚠️ Rate limit, retry {attempt+1}/{max_retries}...", flush=True)
                     time.sleep(1 + attempt * 0.5)
                     continue
+                elif resp.status_code == 401:
+                    print("⚠️ Token expired, re-logging...", flush=True)
+                    self.is_login = False
+                    self.login()
+                    headers["Authorization"] = f"Bearer {self.auth_token}"
+                    continue
                 else:
-                    print(f"❌ {symbol}: {str(e)[:80]}", flush=True)
-                    if attempt == max_retries - 1:
-                        return pd.DataFrame()
-                    time.sleep(0.5)
+                    print(f"⚠️ {symbol}: HTTP {resp.status_code}", flush=True)
+                    return pd.DataFrame()
+            except Exception as e:
+                print(f"❌ {symbol}: {str(e)[:80]}", flush=True)
+                if attempt == max_retries - 1:
+                    return pd.DataFrame()
+                time.sleep(0.5)
         return pd.DataFrame()
 
     def logout(self):
