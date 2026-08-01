@@ -9,7 +9,6 @@ warnings.filterwarnings('ignore')
 try:
     from sector_map import get_sector
 except ImportError:
-    # Fallback if sector_map not found
     def get_sector(ticker):
         return "UNKNOWN"
 
@@ -62,7 +61,6 @@ STATIC_FNO_STOCKS = [
     'ZEEL', 'ZYDUSLIFE', '360ONE', 'AUBANK', 'BSE', 'CAMS', 'GODFRYPHLP',
     'INOXWIND', 'JINDALSAW', 'MAZDOCK', 'RENUKA', 'TORNTPOWER'
 ]
-# Remove duplicates
 STATIC_FNO_STOCKS = list(set(STATIC_FNO_STOCKS))
 
 BAD_TICKERS = ['ADANIGREEN', 'ADANITRANS']
@@ -89,46 +87,30 @@ class PairAnalyzer:
             return "UNKNOWN"
 
     def analyze_pair(self, ticker1, ticker2, close_prices, volume_data):
-        """
-        Optimized pair analysis for 46-day futures data
-        - Removed Hurst (useless for 46 days)
-        - Removed Half-life (useless for 46 days)
-        - Using NumPy masking (faster than DataFrame)
-        - Using iloc[-1] for rolling correlation
-        """
         try:
-            # ========== SECTOR CHECK ==========
             sector1 = self._get_sector(ticker1 + ".NS")
             sector2 = self._get_sector(ticker2 + ".NS")
             if sector1 == "UNKNOWN" or sector2 == "UNKNOWN" or sector1 != sector2:
                 return None, "Sector"
 
-            # ========== GET PRICES ==========
             s1 = close_prices[ticker1].values
             s2 = close_prices[ticker2].values
-
-            # NumPy masking (FASTER than DataFrame dropna)
             mask = (~np.isnan(s1)) & (~np.isnan(s2))
             s1_clean = s1[mask]
             s2_clean = s2[mask]
 
-            # ========== LENGTH CHECK ==========
             if len(s1_clean) < self.min_data_points:
                 return None, "Length"
 
             length = len(s1_clean)
-
-            # ========== CORRELATION ==========
             corr = np.corrcoef(s1_clean, s2_clean)[0, 1]
             if abs(corr) < self.correlation_threshold:
                 return None, "Correlation"
 
-            # ========== ROLLING CORRELATION (last 30 days only) ==========
             if length > self.zscore_window:
                 s1_series = close_prices[ticker1]
                 s2_series = close_prices[ticker2]
                 roll_corr = s1_series.rolling(self.zscore_window).corr(s2_series)
-                # Use last value (most recent) - MORE USEFUL THAN MEAN
                 last_roll_corr = roll_corr.iloc[-1] if not pd.isna(roll_corr.iloc[-1]) else 0.5
                 if last_roll_corr < 0.50:
                     return None, "RollCorr"
@@ -136,7 +118,6 @@ class PairAnalyzer:
             else:
                 rolling_corr = corr
 
-            # ========== COINTEGRATION ==========
             try:
                 coint_t, p_value, _ = coint(s1_clean, s2_clean)
                 if p_value > self.cointegration_threshold:
@@ -144,12 +125,10 @@ class PairAnalyzer:
             except:
                 return None, "Cointegration"
 
-            # ========== BETA ==========
             beta = np.polyfit(s1_clean, s2_clean, 1)[0]
             if beta < self.beta_min or beta > self.beta_max:
                 return None, "Beta"
 
-            # ========== ADF TEST ==========
             try:
                 spread = s2_clean - beta * s1_clean
                 adf_result = adfuller(spread, autolag='AIC')
@@ -159,12 +138,10 @@ class PairAnalyzer:
             except:
                 return None, "ADF"
 
-            # ========== VOLATILITY ==========
             spread_vol = np.std(spread) / (np.mean(np.abs(spread)) + 1e-6)
             if spread_vol > self.volatility_threshold:
                 return None, "Volatility"
 
-            # ========== LIQUIDITY ==========
             if ticker1 in volume_data.columns and ticker2 in volume_data.columns:
                 vol1 = volume_data[ticker1].mean()
                 vol2 = volume_data[ticker2].mean()
@@ -172,19 +149,13 @@ class PairAnalyzer:
                 if avg_volume < self.liquidity_threshold:
                     return None, "Liquidity"
 
-            # ========== Z-SCORE ==========
             spread_mean = np.mean(spread)
             spread_std = np.std(spread)
             current_spread = spread[-1]
             z_score = (current_spread - spread_mean) / spread_std if spread_std > 0 else 0
 
-            # ========== ENTRY STATUS ==========
-            if abs(z_score) >= self.zscore_entry:
-                entry_status = "✅ ENTRY"
-            else:
-                entry_status = "⏳ WAIT"
+            entry_status = "✅ ENTRY" if abs(z_score) >= self.zscore_entry else "⏳ WAIT"
 
-            # ========== ACTIONS ==========
             if z_score >= self.zscore_entry:
                 action1, action2 = "SELL", "BUY"
             elif z_score <= -self.zscore_entry:
@@ -192,15 +163,10 @@ class PairAnalyzer:
             else:
                 action1, action2 = ("SELL", "BUY") if z_score > 0 else ("BUY", "SELL")
 
-            # ========== NET SCORE ==========
-            net_score = self.calculate_net_score(
-                corr, p_value, adf_p, beta, spread_vol, length, z_score
-            )
-
+            net_score = self.calculate_net_score(corr, p_value, adf_p, beta, spread_vol, length, z_score)
             if net_score < self.min_net_score:
                 return None, "NetScore"
 
-            # ========== RESULT (No Hurst, No Half-life) ==========
             result = {
                 'Ticker1': ticker1,
                 'Ticker2': ticker2,
@@ -216,15 +182,15 @@ class PairAnalyzer:
                 'ADF_Statistic': adf_result[0],
                 'ADF_PValue': adf_p,
                 'Beta': beta,
-                'Half_Life': 999,  # Not calculated for speed
+                'Half_Life': 999,
                 'Volatility': spread_vol,
                 'Spread': current_spread,
                 'Rolling_Mean': spread_mean,
                 'Rolling_Std': spread_std,
                 'ZScore_Percentile': stats.percentileofscore(spread, current_spread) / 100,
                 'Net_Score': net_score,
-                'Hurst': 0.5,  # Not calculated for speed
-                'Hurst_Score': 60,  # Default
+                'Hurst': 0.5,
+                'Hurst_Score': 60,
                 'CADF_Confidence': 1 - adf_p,
                 'CADF_Score': min(100, (1 - adf_p) * 100),
                 'Avg_Volume_1': vol1 if 'vol1' in locals() else 1000000,
@@ -234,16 +200,13 @@ class PairAnalyzer:
                 'ZScore_Entry_Threshold': self.zscore_entry,
                 'Min_Net_Score_Required': self.min_net_score
             }
-
             return result, "Pass"
 
         except Exception as e:
             return None, "Error"
 
     def calculate_net_score(self, corr, coint_p, adf_p, beta, vol, length, z_score):
-        """Net Score (0-100) - Fast version"""
         score = 0
-
         if abs(corr) >= 0.8:
             score += 25
         elif abs(corr) >= 0.7:
@@ -252,7 +215,6 @@ class PairAnalyzer:
             score += 15
         else:
             score += 10
-
         if coint_p <= 0.01:
             score += 20
         elif coint_p <= 0.03:
@@ -261,40 +223,34 @@ class PairAnalyzer:
             score += 10
         elif coint_p <= 0.15:
             score += 5
-
         if adf_p <= 0.01:
             score += 20
         elif adf_p <= 0.05:
             score += 15
         elif adf_p <= 0.10:
             score += 10
-
         if 0.8 <= beta <= 1.2:
             score += 15
         elif 0.6 <= beta <= 1.4:
             score += 10
         else:
             score += 5
-
         if vol <= 0.30:
             score += 10
         elif vol <= 0.45:
             score += 7
         else:
             score += 3
-
         if abs(z_score) >= 2.5:
             score += 10
         elif abs(z_score) >= 2.0:
             score += 7
         elif abs(z_score) >= 1.5:
             score += 4
-
         return score
 
 # ==================== HELPER FUNCTIONS ====================
 def get_mean_reversion_probability(row):
-    """Simplified version without Hurst"""
     cadf = row.get('CADF_Confidence', 0.5)
     z_percentile = row.get('ZScore_Percentile', 0.5)
     prob = cadf * 0.6 + (1 - abs(z_percentile - 0.5) * 2) * 0.4
@@ -337,11 +293,19 @@ def get_trade_quality(row):
     else:
         return "⭐ POOR"
 
+# ==================== F&O STOCKS (UPDATED WITH TIMEOUT) ====================
 def get_fno_stocks_from_nse():
     try:
         import requests
+        from io import StringIO
         url = "https://archives.nseindia.com/content/fo/fo_mktlots.csv"
-        df = pd.read_csv(url)
-        return df['SYMBOL'].tolist()
-    except:
+        print("📥 Fetching NSE F&O list...", flush=True)
+        response = requests.get(url, timeout=10)  # ⏰ 10 sec timeout
+        response.raise_for_status()
+        df = pd.read_csv(StringIO(response.text))
+        symbols = df['SYMBOL'].tolist()
+        print(f"✅ NSE list fetched: {len(symbols)} symbols", flush=True)
+        return symbols
+    except Exception as e:
+        print(f"⚠️ NSE fetch failed: {e}, using static list", flush=True)
         return STATIC_FNO_STOCKS
