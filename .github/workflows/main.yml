@@ -65,3 +65,57 @@ jobs:
       #       output/backtest_*.log
       #     if-no-files-found: warn
       #     retention-days: 7
+name: Pair Trading Scanner V5 - Angel One API
+
+on:
+  push:
+    branches: [ main, master ]
+  schedule:
+    - cron: '50 3,5,7,9 * * 1-5'
+  workflow_dispatch:
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      # ========== TEST SMARTAPI ==========
+      - name: Test SmartAPI
+        run: |
+          echo "🔍 Testing SmartAPI imports..."
+          python -c "try: from SmartApi import SmartConnect; print('✅ SmartApi OK'); except: print('❌ SmartApi failed')"
+          python -c "try: from smartapi import SmartConnect; print('✅ smartapi OK'); except: print('❌ smartapi failed')"
+          pip show smartapi-python || echo "⚠️ smartapi-python not installed"
+
+      - name: Run Scanner (Angel One API)
+        env:
+          ANGEL_API_KEY: ${{ secrets.ANGEL_API_KEY }}
+          ANGEL_CLIENT_ID: ${{ secrets.ANGEL_CLIENT_ID }}
+          ANGEL_PASSWORD: ${{ secrets.ANGEL_PASSWORD }}
+          ANGEL_TOTP_SECRET: ${{ secrets.ANGEL_TOTP_SECRET }}
+          USE_MOCK_API: ${{ secrets.USE_MOCK_API || 'false' }}
+        run: python scanner.py
+
+      - name: Upload Excel Reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: pair-trading-reports
+          path: |
+            output/*.xlsx
+            output/*.log
+          if-no-files-found: warn
+          retention-days: 7
