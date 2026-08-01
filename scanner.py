@@ -7,7 +7,7 @@ Professional Pair Trading Scanner V17.2 - FUTURES DATA
 - WAIT pairs show BUY/SELL direction
 - Runs once and exits
 - NO yfinance fallback
-- DEBUG: Shows first 20 tickers and sector map test
+- DEBUG: Data shape, row counts, and null values
 """
 
 import pandas as pd
@@ -224,16 +224,26 @@ def main():
 
     print(f"\n✅ Loaded {len(close_prices.columns)} stocks")
     
-    # ========== DEBUG: Show first 20 tickers ==========
-    print("🔍 First 20 tickers from Angel API:")
-    ticker_list = close_prices.columns.tolist()
-    print(ticker_list[:20])
+    # ========== DEBUG: Check data shape ==========
+    print(f"\n🔍 Data Shape:")
+    print(f"   Rows: {len(close_prices)}")
+    print(f"   Columns: {len(close_prices.columns)}")
     
-    # ========== DEBUG: Test sector map ==========
-    print("\n🔍 Testing sector map for first 10 tickers:")
-    for ticker in ticker_list[:10]:
-        sector = get_sector(ticker + ".NS")
-        print(f"   {ticker}.NS → Sector: {sector}")
+    print("\n🔍 Row count per ticker (first 10):")
+    for c in close_prices.columns[:10]:
+        print(f"   {c}: {close_prices[c].count()} rows")
+    
+    print("\n🔍 First 5 dates:")
+    print(close_prices.index[:5])
+    
+    print("\n🔍 Last 5 dates:")
+    print(close_prices.index[-5:])
+    
+    print("\n🔍 Stocks with most null values (top 20):")
+    print(close_prices.isna().sum().sort_values(ascending=False).head(20))
+    
+    print("\n🔍 Stocks with least data (top 20):")
+    print(close_prices.count().sort_values().head(20))
     
     tickers = list(close_prices.columns)
 
