@@ -4,12 +4,6 @@ on:
   push:
     branches: [ main, master ]
   schedule:
-    # ભારતીય સમય (IST) મુજબ:
-    # 9:20 AM → UTC 3:50
-    # 11:20 AM → UTC 5:50
-    # 1:20 PM  → UTC 7:50
-    # 3:20 PM  → UTC 9:50
-    # 1-5 = સોમવાર-શુક્રવાર (ફક્ત ટ્રેડિંગ દિવસો)
     - cron: '50 3,5,7,9 * * 1-5'
   workflow_dispatch:
 
@@ -32,12 +26,12 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      # ========== TEST SMARTAPI ==========
+      # ========== TEST SMARTAPI (FIXED) ==========
       - name: Test SmartAPI
         run: |
           echo "🔍 Testing SmartAPI imports..."
-          python -c "try: from SmartApi import SmartConnect; print('✅ SmartApi OK'); except: print('❌ SmartApi failed')"
-          python -c "try: from smartapi import SmartConnect; print('✅ smartapi OK'); except: print('❌ smartapi failed')"
+          python -c "import sys; sys.path.insert(0, '.'); exec('try:\n from SmartApi import SmartConnect\n print(\"✅ SmartApi OK\")\nexcept ImportError:\n print(\"❌ SmartApi failed\")')"
+          python -c "import sys; sys.path.insert(0, '.'); exec('try:\n from smartapi import SmartConnect\n print(\"✅ smartapi OK\")\nexcept ImportError:\n print(\"❌ smartapi failed\")')"
           pip show smartapi-python || echo "⚠️ smartapi-python not installed"
 
       - name: Run Scanner (Angel One API)
