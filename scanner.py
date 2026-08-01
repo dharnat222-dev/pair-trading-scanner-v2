@@ -128,7 +128,15 @@ def send_telegram_alert(pairs_df, alert_type="ENTRY"):
     message += f"\n{footer}"
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
     payload = {'chat_id': TELEGRAM_CHAT_ID, 'text': message, 'parse_mode': 'Markdown'}
-    
+response = requests.post(url, data=payload, timeout=10)
+
+print(f"Status Code: {response.status_code}", flush=True)
+print(f"Response: {response.text}", flush=True)
+
+if response.status_code == 200:
+    print("✅ Telegram message sent!", flush=True)
+else:
+    print("❌ Telegram API Failed", flush=True)    
        
 
 # ==================== F&O STOCKS ====================
