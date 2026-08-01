@@ -7,7 +7,7 @@ Configuration File - Pair Trading Scanner
 """
 
 # ==================== TELEGRAM ====================
-TELEGRAM_BOT_TOKEN = "7381946682:AAH7n-jj0LkG8VodDg6YAwQFt-NbJNh-X-8"
+TELEGRAM_BOT_TOKEN = "8930837157:AAH9WEoWv-vq36_HeCfSzDJJzBIUTn48RYk"
 TELEGRAM_CHAT_ID = "953275457"
 TELEGRAM_ENABLED = True
 
