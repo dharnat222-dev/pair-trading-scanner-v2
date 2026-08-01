@@ -9,6 +9,8 @@ Professional Pair Trading Scanner V17.2 - FUTURES DATA
 - NO yfinance fallback
 - DEBUG: Data shape, row counts, and null values
 """
+
+# ============ STEP 1 ============
 print("STEP-1", flush=True)
 
 import pandas as pd
@@ -17,30 +19,32 @@ print("STEP-2", flush=True)
 import numpy as np
 print("STEP-3", flush=True)
 
-from pair_engine import *
-print("STEP-4", flush=True)
-
-from angel_api import AngelAPI
-print("STEP-5", flush=True)
-import pandas as pd
-import numpy as np
 from datetime import datetime, timedelta
 import os
 import zipfile
 import requests
 import warnings
+import concurrent.futures
+import time
 warnings.filterwarnings('ignore')
 
-# ==================== IMPORT FROM PAIR ENGINE ====================
+print("STEP-4", flush=True)
+
+# ============ IMPORT FROM PAIR ENGINE ============
 from pair_engine import *
 
-# ==================== IMPORT ANGEL API ====================
+print("STEP-5", flush=True)
+
+# ============ IMPORT ANGEL API ============
 try:
     from angel_api import AngelAPI
-    print("✅ AngelAPI imported successfully")
+    print("STEP-6", flush=True)
 except ImportError:
     print("❌ angel_api.py not found.")
     AngelAPI = None
+
+# ==================== CONFIGURATION ====================
+MAX_WORKERS = 2  # Parallel workers for data fetch
 
 # ==================== TELEGRAM ====================
 try:
@@ -148,75 +152,104 @@ END_DATE = datetime.now().strftime("%Y-%m-%d")
 
 print(f"📊 Total stocks loaded: {len(TICKERS)}")
 
-# ==================== DATA FETCHING (Angel One Futures ONLY) ====================
+# ==================== DATA FETCHING (Parallel + Per-Worker Login) ====================
 def fetch_data_individual(tickers, start_date, end_date):
-    """Fetch Futures data using Angel One API - NO yfinance fallback"""
-    print(f"    Fetching Futures data for {len(tickers)} stocks...")
+    """Fetch Futures data using Angel One API - PER-WORKER LOGIN + PARTITION"""
+    print(f"    🚀 Fetching {len(tickers)} stocks with {MAX_WORKERS} workers...")
 
     if AngelAPI is None:
         print("    ❌ AngelAPI not available. Exiting.")
         return pd.DataFrame(), pd.DataFrame()
 
-    api = AngelAPI()
-
-    if not api.login():
-        print("    ❌ Angel API login failed. Exiting.")
-        return pd.DataFrame(), pd.DataFrame()
-
+    # Partition stocks into chunks for each worker
+    chunk_size = max(1, len(tickers) // MAX_WORKERS)
+    chunks = [tickers[i:i+chunk_size] for i in range(0, len(tickers), chunk_size)]
+    
     close_data = {}
     volume_data = {}
-    total = len(tickers)
     successful = 0
+    failed = 0
+    total = len(tickers)
 
-    for i, ticker in enumerate(tickers, 1):
-        clean = ticker.replace('.NS', '')
+    def fetch_chunk(chunk, worker_id):
+        """Fetch a chunk of stocks using a dedicated AngelAPI instance"""
+        # Each worker creates its own API instance and logs in
+        api = AngelAPI()
+        if not api.login():
+            print(f"    ❌ Worker {worker_id}: Login failed")
+            return {}, {}, 0, len(chunk)
 
-        try:
-            df = api.get_historical_data(
-                symbol=clean,
-                exchange="NFO",
-                interval="ONE_DAY",
-                from_date=start_date,
-                to_date=end_date
-            )
+        local_close = {}
+        local_volume = {}
+        success_count = 0
+        fail_count = 0
 
-            if not df.empty and len(df) > 20:
-                close_data[clean] = df['close']
-                if 'volume' in df.columns:
-                    volume_data[clean] = df['volume']
+        for idx, ticker in enumerate(chunk, 1):
+            clean = ticker.replace('.NS', '')
+
+            try:
+                print(f"    [W{worker_id}] 🔄 {clean}...")
+                df = api.get_historical_data(
+                    symbol=clean,
+                    exchange="NFO",
+                    interval="ONE_DAY",
+                    from_date=start_date,
+                    to_date=end_date
+                )
+                if df is not None and not df.empty and len(df) > 20:
+                    local_close[clean] = df['close']
+                    local_volume[clean] = df['volume'] if 'volume' in df.columns else pd.Series([1000000] * len(df), index=df.index)
+                    print(f"    [W{worker_id}] ✅ {clean}: {len(df)} rows")
+                    success_count += 1
                 else:
-                    volume_data[clean] = pd.Series([1000000] * len(df), index=df.index)
-                successful += 1
+                    print(f"    [W{worker_id}] ⚠️ {clean}: Insufficient data")
+                    fail_count += 1
+            except Exception as e:
+                print(f"    [W{worker_id}] ❌ {clean}: {str(e)[:50]}")
+                fail_count += 1
 
-            if i % 10 == 0:
-                print(f"    Fetched {i}/{total} stocks ({successful} successful)")
+        return local_close, local_volume, success_count, fail_count
 
-        except Exception as e:
-            print(f"    ⚠️ Error fetching {clean}: {e}")
+    # Launch workers
+    with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
+        futures = [executor.submit(fetch_chunk, chunk, i) for i, chunk in enumerate(chunks)]
+        
+        for future in concurrent.futures.as_completed(futures):
+            try:
+                close_chunk, volume_chunk, succ, fail = future.result(timeout=120)  # per worker timeout
+                close_data.update(close_chunk)
+                volume_data.update(volume_chunk)
+                successful += succ
+                failed += fail
+            except Exception as e:
+                print(f"    ⚠️ Worker error: {e}")
+                failed += 1
 
+    print(f"\n    📊 Fetch Summary: {successful} successful, {failed} failed out of {total}")
+    
     if successful == 0:
         print("    ❌ Angel API returned no data. Exiting.")
         return pd.DataFrame(), pd.DataFrame()
 
     print(f"    ✅ Loaded {successful} stocks via Angel API")
 
-    # ========== FIX: Use dropna(how="all") to preserve rows ==========
     close_df = pd.DataFrame(close_data)
     volume_df = pd.DataFrame(volume_data)
-
-    # Only drop rows where ALL stocks have NaN (preserves maximum data)
     close_df = close_df.dropna(how="all")
     volume_df = volume_df.dropna(how="all")
 
-    # Align indices
     common_idx = close_df.index.intersection(volume_df.index)
     if len(common_idx) > 0:
         close_df = close_df.loc[common_idx]
         volume_df = volume_df.loc[common_idx]
 
+    print(f"    📅 Final Data Shape: Rows={len(close_df)}, Columns={len(close_df.columns)}")
     return close_df, volume_df
 
 # ==================== WRAPPER FUNCTIONS FOR SCANNER ====================
+# Initialize analyzer once
+analyzer = PairAnalyzer()
+
 def analyze_pair_debug(ticker1, ticker2, close_prices, volume_data):
     """Wrapper for pair_engine's analyze_pair with debug info"""
     result, stage = analyzer.analyze_pair(ticker1, ticker2, close_prices, volume_data)
@@ -224,13 +257,10 @@ def analyze_pair_debug(ticker1, ticker2, close_prices, volume_data):
         return None, stage
     return result, stage
 
-# Initialize analyzer once
-analyzer = PairAnalyzer()
-
 # ==================== MAIN SCANNER ====================
 def main():
     print("=" * 80)
-    print("🚀 PROFESSIONAL PAIR TRADING SCANNER V17.2 - FUTURES DATA")
+    print("🚀 PROFESSIONAL PAIR TRADING SCANNER V17.4 - PARALLEL FETCH")
     print("=" * 80)
     print(f"📋 FILTERS (SAME AS PAIR ENGINE):")
     print(f"   • Sector filter: ON")
