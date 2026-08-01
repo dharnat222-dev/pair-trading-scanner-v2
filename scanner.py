@@ -1,7 +1,8 @@
 """
-Professional Pair Trading Scanner V17.2 - GITHUB ACTIONS READY
+Professional Pair Trading Scanner V17.2 - FUTURE CONTRACTS
 ===============================================================================
 - Uses pair_engine.py for all calculations
+- Fetches data from Angel One API (Future Contracts)
 - Telegram alerts for ENTRY and WAIT
 - WAIT pairs show BUY/SELL direction
 - Runs once and exits
@@ -116,9 +117,85 @@ END_DATE = datetime.now().strftime("%Y-%m-%d")
 
 print(f"📊 Total stocks loaded: {len(TICKERS)}")
 
-# ==================== DATA FETCHING ====================
+# ==================== DATA FETCHING (Angel One API - Future Contracts) ====================
 def fetch_data_individual(tickers, start_date, end_date):
-    print(f"    Downloading {len(tickers)} stocks...")
+    """Fetch Future Contract data using Angel One API"""
+    print(f"    Fetching Future data for {len(tickers)} stocks...")
+    
+    try:
+        from angel_api import AngelAPI
+    except ImportError:
+        print("    ⚠️ angel_api.py not found. Falling back to yfinance...")
+        return fetch_data_yfinance_fallback(tickers, start_date, end_date)
+    
+    api = AngelAPI()
+    
+    # Try to login (mock mode will skip)
+    if not api.login():
+        print("    ⚠️ Angel API login failed. Falling back to yfinance...")
+        return fetch_data_yfinance_fallback(tickers, start_date, end_date)
+    
+    close_data = {}
+    volume_data = {}
+    total = len(tickers)
+    successful = 0
+    
+    for i, ticker in enumerate(tickers, 1):
+        clean = ticker.replace('.NS', '')
+        
+        try:
+            # Fetch Future data
+            df = api.get_historical_data(
+                symbol=clean,
+                exchange="NSE",
+                interval="ONE_DAY",
+                from_date=start_date,
+                to_date=end_date
+            )
+            
+            if not df.empty and len(df) > 20:
+                close_data[clean] = df['close']
+                if 'volume' in df.columns:
+                    volume_data[clean] = df['volume']
+                else:
+                    volume_data[clean] = pd.Series([1000000] * len(df), index=df.index)
+                successful += 1
+            else:
+                # Fallback to yfinance if Angel fails for this ticker
+                print(f"    ⚠️ No Future data for {ticker}, trying yfinance...")
+                stock = yf.Ticker(ticker)
+                hist = stock.history(start=start_date, end=end_date, interval="1d")
+                if not hist.empty and len(hist) > 20:
+                    close_data[clean] = hist['Close']
+                    volume_data[clean] = hist['Volume']
+                    successful += 1
+                    
+        except Exception as e:
+            print(f"    ⚠️ Error fetching {ticker}: {e}")
+            
+        if i % 10 == 0:
+            print(f"    Fetched {i}/{total} stocks ({successful} successful)")
+    
+    # If Angel returned too few, fallback entirely
+    if successful < len(tickers) * 0.5:
+        print("    ⚠️ Angel API returned too few stocks. Falling back to yfinance...")
+        return fetch_data_yfinance_fallback(tickers, start_date, end_date)
+    
+    print(f"    ✅ Loaded {successful} stocks via Angel API")
+    
+    close_df = pd.DataFrame(close_data).dropna()
+    volume_df = pd.DataFrame(volume_data).dropna()
+    
+    common_idx = close_df.index.intersection(volume_df.index)
+    if len(common_idx) > 0:
+        close_df = close_df.loc[common_idx]
+        volume_df = volume_df.loc[common_idx]
+    
+    return close_df, volume_df
+
+def fetch_data_yfinance_fallback(tickers, start_date, end_date):
+    """Fallback to yfinance if Angel API fails"""
+    print(f"    Falling back to yfinance for {len(tickers)} stocks...")
     close_data = {}
     volume_data = {}
     total = len(tickers)
@@ -134,7 +211,7 @@ def fetch_data_individual(tickers, start_date, end_date):
                 print(f"    Downloaded {i}/{total} stocks ({len(close_data)} successful)")
         except:
             continue
-    print(f"    ✅ Loaded {len(close_data)}/{total} stocks")
+    print(f"    ✅ Loaded {len(close_data)} stocks via yfinance")
     close_df = pd.DataFrame(close_data).dropna()
     volume_df = pd.DataFrame(volume_data).dropna()
     common_idx = close_df.index.intersection(volume_df.index)
@@ -144,19 +221,11 @@ def fetch_data_individual(tickers, start_date, end_date):
     return close_df, volume_df
 
 # ==================== WRAPPER FUNCTIONS FOR SCANNER ====================
-# These functions are redefined here to work with scanner's data format
-# They use pair_engine functions internally
-
 def analyze_pair_debug(ticker1, ticker2, close_prices, volume_data):
     """Wrapper for pair_engine's analyze_pair with debug info"""
-    # Call pair_engine's analyze_pair
     result, stage = analyzer.analyze_pair(ticker1, ticker2, close_prices, volume_data)
-    
-    # If result is None, return None with stage
     if result is None:
         return None, stage
-    
-    # Convert result dict to match scanner's expected format
     return result, stage
 
 # Initialize analyzer once
@@ -165,7 +234,7 @@ analyzer = PairAnalyzer()
 # ==================== MAIN SCANNER ====================
 def main():
     print("=" * 80)
-    print("🚀 PROFESSIONAL PAIR TRADING SCANNER V17.2")
+    print("🚀 PROFESSIONAL PAIR TRADING SCANNER V17.2 - FUTURE CONTRACTS")
     print("=" * 80)
     print(f"📋 FILTERS (SAME AS PAIR ENGINE):")
     print(f"   • Sector filter: ON")
@@ -180,7 +249,7 @@ def main():
     print(f"   • Z-Score ≥ ±{ZSCORE_ENTRY} for entry")
     print("=" * 80)
 
-    print(f"\n📥 Fetching data...")
+    print(f"\n📥 Fetching Future data...")
     close_prices, volume_data = fetch_data_individual(TICKERS, START_DATE, END_DATE)
 
     if close_prices.empty:
@@ -208,10 +277,9 @@ def main():
     for i, (t1, t2) in enumerate(pairs):
         if (i+1) % 1000 == 0:
             print(f"    Processing pair {i+1}/{total_pairs}...")
-        
-        # Use PairAnalyzer from pair_engine
+
         result, stage = analyzer.analyze_pair(t1, t2, close_prices, volume_data)
-        
+
         if result is not None:
             results.append(result)
             counts['Passed'] += 1
@@ -223,7 +291,6 @@ def main():
             elif stage in ['Length', 'Correlation', 'RollCorr', 'Cointegration', 'Beta', 'ADF', 'Volatility', 'Liquidity', 'NetScore']:
                 counts[stage] += 1
             else:
-                # Default to Length if stage is unknown
                 counts['Length'] += 1
 
     # Print debug report
