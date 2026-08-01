@@ -36,7 +36,7 @@ except ImportError:
 print("STEP-7", flush=True)
 
 # ==================== CONFIGURATION ====================
-MAX_WORKERS = 2
+MAX_WORKERS = 1
 
 # ==================== TELEGRAM ====================
 try:
