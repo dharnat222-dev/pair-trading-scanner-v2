@@ -1,15 +1,11 @@
 """
-Professional Pair Trading Backtester V17.2 - PNL BASED EXITS (FINAL)
+Professional Pair Trading Backtester V17.2 - PNL BASED EXITS (SL=15000)
 ===============================================================================
 - Uses EXACT SAME entry filters as scanner.py (Sector ON, Z Entry = ±2.0)
 - TRUE walk-forward backtest with date_idx (NO LOOK-AHEAD)
-- Entry signals are IDENTICAL to scanner
-- Exit ONLY on: Profit Target (₹20,000), Stop Loss (₹10,000), or Futures Expiry
+- Exit ONLY on: Profit Target (₹20,000), Stop Loss (₹15,000), or Futures Expiry
 - Position Sizing: ₹1,00,000 capital allocation per trade
-- Real-money PnL with actual futures lot sizes
 - FIXED: All datetime columns timezone-naive for Excel
-- FIXED: NSE Futures expiry on last Thursday (>= for exit)
-- FIXED: Variable naming for clarity
 """
 
 import pandas as pd
@@ -43,14 +39,10 @@ DEBUG_MODE = True
 CAPITAL = 1000000  # ₹10,00,000
 CAPITAL_PER_TRADE = 100000  # ₹1,00,000 per trade (10% of capital)
 PROFIT_TARGET = 20000  # ₹20,000
-STOP_LOSS = 10000  # ₹10,000
+STOP_LOSS = 15000  # 🔥 ₹10,000 થી વધારીને ₹15,000
 
-# ==================== FUTURES LOT SIZES ====================
-# Note: NSE changes lot sizes periodically. 
-# These are current values. For historical accuracy, 
-# you may want to adjust based on the backtest period.
+# Futures lot sizes (NSE typical values)
 LOT_SIZES = {
-    # Index & Large Cap
     "RELIANCE": 250, "TCS": 125, "HDFCBANK": 450, "INFY": 200, "HINDUNILVR": 120,
     "ICICIBANK": 450, "ITC": 300, "SBIN": 350, "BHARTIARTL": 200, "KOTAKBANK": 200,
     "HCLTECH": 200, "WIPRO": 200, "AXISBANK": 350, "LT": 150, "ASIANPAINT": 200,
@@ -79,19 +71,15 @@ LOT_SIZES = {
     "RVNL": 200, "NBCC": 500, "POWERINDIA": 100, "LTF": 250, "M&MFIN": 250,
     "DEEPAKNTR": 100, "ZYDUSLIFE": 200, "ALKEM": 100, "JUBLFOOD": 100,
     "RADICO": 100, "IGL": 250, "MGL": 150, "IRB": 500,
-    # Additional stocks
-    "CUMMINSIND": 100, "SIEMENS": 100, "UNIONBANK": 500, "BANKINDIA": 500,
-    "CONCOR": 200, "RECLTD": 500, "NAM-INDIA": 200, "CAMS": 100,
-    "NESTLEIND": 50, "TATACONSUM": 250, "SBILIFE": 250, "360ONE": 100,
-    "PRESTIGE": 150, "PHOENIXLTD": 100, "SHRIRAMFIN": 100,
+    "CUMMINSIND": 100, "UNIONBANK": 500, "BANKINDIA": 500,
+    "CONCOR": 200, "NAM-INDIA": 200, "CAMS": 100,
+    "360ONE": 100, "PRESTIGE": 150, "PHOENIXLTD": 100, "SHRIRAMFIN": 100,
     "COCHINSHIP": 200, "MAZDOCK": 200, "BDL": 200, "ABCAPITAL": 250, "RBLBANK": 350,
-    "OBEROIRLTY": 150, "LODHA": 100, "ABB": 150, "GVT&D": 100,
-    "VOLTAS": 150, "BLUESTARCO": 100, "CHOLAFIN": 150, "BAJFINANCE": 50,
-    "CDSL": 100, "KFINTECH": 100,
+    "OBEROIRLTY": 150, "LODHA": 100, "GVT&D": 100,
+    "BLUESTARCO": 100, "CDSL": 100, "KFINTECH": 100,
 }
 
 def get_lot_size(ticker):
-    """Get lot size for a ticker, default to 250 if not found"""
     clean = ticker.replace('.NS', '')
     return LOT_SIZES.get(clean, 250)
 
@@ -103,7 +91,6 @@ SLIPPAGE = 0.0005
 TOTAL_COST_PCT = BROKERAGE + STT + EXCHANGE_CHARGE + SLIPPAGE
 
 def calculate_transaction_cost(value):
-    """Calculate transaction cost based on trade value"""
     return value * TOTAL_COST_PCT
 
 # ==================== TICKERS ====================
@@ -162,35 +149,26 @@ def fetch_historical_data(tickers, start_date, end_date):
 
 # ==================== NSE FUTURES EXPIRY (LAST THURSDAY) ====================
 def get_nse_expiry_date(entry_date):
-    """
-    Get NSE futures expiry date - last Thursday of the month
-    """
     if entry_date.month == 12:
         next_month = entry_date.replace(year=entry_date.year + 1, month=1, day=1)
     else:
         next_month = entry_date.replace(month=entry_date.month + 1, day=1)
-    
     last_day = next_month - timedelta(days=1)
     day_offset = (last_day.weekday() - 3) % 7
-    expiry_date = last_day - timedelta(days=day_offset)
-    
-    return expiry_date
+    return last_day - timedelta(days=day_offset)
 
 # ==================== POSITION SIZING ====================
 def calculate_position_size(price1, price2, lot1, lot2):
-    """Calculate position sizes based on CAPITAL_PER_TRADE"""
     capital_per_leg = CAPITAL_PER_TRADE * 0.5
     lots1 = max(1, int(capital_per_leg / (price1 * lot1)))
     lots2 = max(1, int(capital_per_leg / (price2 * lot2)))
     return lots1, lots2
 
 def calculate_pnl(price_entry, price_exit, lots, lot_size):
-    """Calculate PnL for a single leg"""
     return (price_exit - price_entry) * lots * lot_size
 
 # ==================== HELPER: Convert datetime to timezone-naive ====================
 def make_timezone_naive(df):
-    """Convert all datetime columns to timezone-naive for Excel"""
     datetime_cols = ['entry_date', 'exit_date', 'expiry_date']
     for col in datetime_cols:
         if col in df.columns:
@@ -203,14 +181,13 @@ def make_timezone_naive(df):
 # ==================== BACKTEST ENGINE ====================
 def run_backtest():
     print("=" * 80)
-    print("📊 PAIR TRADING BACKTESTER - PNL BASED EXITS (FINAL)")
+    print("📊 PAIR TRADING BACKTESTER - SL=₹15,000 TEST")
     print("=" * 80)
     print("📋 CONFIGURATION:")
     print(f"   • Z-Score Entry: ±{ZSCORE_ENTRY}")
     print(f"   • Profit Target: ₹{PROFIT_TARGET:,}")
     print(f"   • Stop Loss: ₹{STOP_LOSS:,}")
     print(f"   • Capital Per Trade: ₹{CAPITAL_PER_TRADE:,}")
-    print(f"   • Total Capital: ₹{CAPITAL:,}")
     print(f"   • Years: {BACKTEST_YEARS}")
     print("=" * 80)
 
@@ -245,7 +222,6 @@ def run_backtest():
         if date_idx % 50 == 0:
             print(f"    Processing {current_date.strftime('%Y-%m-%d')} ({date_idx}/{len(close_df)})")
 
-        # ----- EXIT CHECKS (PNL BASED) -----
         expired_trades = []
         for trade_id, trade in active_trades.items():
             try:
@@ -268,19 +244,14 @@ def run_backtest():
                 
                 exit_value = abs(price1 * lot1 * trade['lots1']) + abs(price2 * lot2 * trade['lots2'])
                 exit_cost = calculate_transaction_cost(exit_value)
-                
-                # Calculate PnL with costs
                 total_pnl = gross_pnl - trade['entry_cost'] - exit_cost
                 
                 exit_reason = None
                 
-                # 1. Profit Target
                 if total_pnl >= PROFIT_TARGET:
                     exit_reason = "TARGET"
-                # 2. Stop Loss
                 elif total_pnl <= -STOP_LOSS:
                     exit_reason = "STOP_LOSS"
-                # 3. Futures Expiry - exit on or after expiry day
                 elif current_date >= trade['expiry_date']:
                     exit_reason = "EXPIRY"
                 
@@ -309,25 +280,21 @@ def run_backtest():
         for trade_id in expired_trades:
             del active_trades[trade_id]
 
-        # ----- ENTRY SCAN (IDENTICAL TO SCANNER) -----
         qualified_pairs = []
         for i in range(len(tickers)):
             for j in range(i+1, len(tickers)):
                 t1 = tickers[i]
                 t2 = tickers[j]
-                # Sorted pair key for consistency
                 pair_key = "_".join(sorted([t1, t2]))
                 if pair_key in active_trades:
                     continue
 
-                # Pass date_idx to prevent look-ahead bias
                 result, stage = analyzer.analyze_pair(
                     t1, t2, close_df, volume_df, 
                     date_idx=date_idx
                 )
                 filter_counts['Total'] += 1
                 
-                # Entry only when Entry_Status == "✅ ENTRY"
                 if result is not None and result['Entry_Status'] == "✅ ENTRY":
                     filter_counts['Passed'] += 1
                     qualified_pairs.append(result)
@@ -387,7 +354,6 @@ def run_backtest():
             }
             active_trades[pair_key] = trade
 
-    # Close any remaining active trades at the end
     for trade in active_trades.values():
         trade['exit_date'] = close_df.index[-1]
         trade['exit_price1'] = close_df[trade['ticker1']].iloc[-1]
@@ -410,7 +376,6 @@ def run_backtest():
         trade['pnl'] = gross_pnl - trade['entry_cost'] - exit_cost
         trades.append(trade)
 
-    # ===== ANALYZE =====
     print(f"\n📊 Analyzing {len(trades)} trades...")
 
     if not trades:
@@ -418,15 +383,11 @@ def run_backtest():
         return None
 
     df_trades = pd.DataFrame(trades)
-
-    # ===== FIX: Make ALL datetime columns timezone-naive =====
     df_trades = make_timezone_naive(df_trades)
 
-    # Ensure holding_days is calculated correctly
     if 'entry_date' in df_trades.columns and 'exit_date' in df_trades.columns:
         df_trades['holding_days'] = (pd.to_datetime(df_trades['exit_date']) - pd.to_datetime(df_trades['entry_date'])).dt.days
 
-    # Remove zero holding days to avoid division by zero
     df_trades = df_trades[df_trades['holding_days'] > 0]
 
     if df_trades.empty:
@@ -458,7 +419,6 @@ def run_backtest():
     df_trades_sorted['drawdown'] = df_trades_sorted['cumulative'] - df_trades_sorted['running_max']
     max_drawdown = df_trades_sorted['drawdown'].min()
 
-    # Sharpe ratio - safely handle zero std
     daily_returns = df_trades['pnl'] / df_trades['holding_days']
     if daily_returns.std() > 0:
         sharpe = daily_returns.mean() / daily_returns.std() * np.sqrt(252)
@@ -468,7 +428,6 @@ def run_backtest():
     avg_z_entry = df_trades['entry_z'].mean()
     avg_z_exit = df_trades['exit_z'].mean() if 'exit_z' in df_trades.columns else 0
 
-    # ===== DEBUG =====
     if DEBUG_MODE:
         print("\n" + "="*60)
         print("📊 FILTER-WISE PAIR COUNT REPORT:")
@@ -489,11 +448,9 @@ def run_backtest():
         print(f"✅ QUALIFIED PAIRS                : {filter_counts['Passed']:,}")
         print("="*60)
 
-    # ===== SAVE =====
     output_dir = "output"
     os.makedirs(output_dir, exist_ok=True)
 
-    # Final timezone fix before Excel export
     df_trades = make_timezone_naive(df_trades)
 
     df_trades.to_excel(f"{output_dir}/trade_log.xlsx", index=False)
@@ -534,9 +491,8 @@ def run_backtest():
     exit_stats.to_excel(f"{output_dir}/exit_analysis.xlsx")
     print(f"    ✓ exit_analysis.xlsx")
 
-    # ===== SUMMARY =====
     print("\n" + "=" * 80)
-    print("📈 BACKTEST COMPLETE!")
+    print("📈 BACKTEST COMPLETE! (SL=₹15,000)")
     print("=" * 80)
     print(f"    Total Trades: {total}")
     print(f"    Winning Trades: {wins}")
