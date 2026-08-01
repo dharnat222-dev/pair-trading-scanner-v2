@@ -128,19 +128,19 @@ def send_telegram_alert(pairs_df, alert_type="ENTRY"):
     message += f"\n{footer}"
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
     payload = {'chat_id': TELEGRAM_CHAT_ID, 'text': message, 'parse_mode': 'Markdown'}
-    try:
-    response = requests.post(url, data=payload, timeout=10)
+        try:
+        response = requests.post(url, data=payload, timeout=10)
 
-    print(f"Status Code: {response.status_code}", flush=True)
-    print(f"Response: {response.text}", flush=True)
+        print(f"Status Code: {response.status_code}", flush=True)
+        print(f"Response: {response.text}", flush=True)
 
-    if response.status_code == 200:
-        print(f"✅ Telegram {alert_type} alert sent!", flush=True)
-    else:
-        print("❌ Telegram API Failed", flush=True)
+        if response.status_code == 200:
+            print(f"✅ Telegram {alert_type} alert sent!", flush=True)
+        else:
+            print("❌ Telegram API Failed", flush=True)
 
-except Exception as e:
-    print(f"⚠️ Telegram error: {e}", flush=True)
+    except Exception as e:
+        print(f"⚠️ Telegram error: {e}", flush=True)
 
 # ==================== F&O STOCKS ====================
 def get_ticker_universe():
