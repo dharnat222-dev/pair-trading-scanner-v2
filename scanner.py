@@ -165,10 +165,6 @@ def fetch_data_individual(tickers, start_date, end_date):
     def fetch_chunk(chunk, worker_id):
         print(f"    [W{worker_id}] Creating AngelAPI instance...", flush=True)
         api = AngelAPI()
-        print(f"    [W{worker_id}] Logging in...", flush=True)
-        if not api.login():
-            print(f"    ❌ Worker {worker_id}: Login failed", flush=True)
-            return {}, {}, 0, len(chunk)
 
         local_close = {}
         local_volume = {}
