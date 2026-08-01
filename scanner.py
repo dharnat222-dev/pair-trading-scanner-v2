@@ -114,9 +114,21 @@ def send_telegram_alert(pairs_df, alert_type="ENTRY"):
 # ==================== F&O STOCKS ====================
 def get_ticker_universe():
     fno_stocks = get_fno_stocks_from_nse()
+    
+    # ========== DEBUG: Check NSE response ==========
+    print(f"🔍 NSE returned: {len(fno_stocks) if fno_stocks else 0} stocks")
+    
     if not fno_stocks or len(fno_stocks) < 50:
+        print(f"⚠️ Fallback to STATIC_FNO_STOCKS ({len(STATIC_FNO_STOCKS)} stocks)")
         fno_stocks = STATIC_FNO_STOCKS
-    return [s for s in fno_stocks if s not in BAD_TICKERS]
+    else:
+        print(f"✅ Using NSE F&O list ({len(fno_stocks)} stocks)")
+    
+    # Remove bad tickers
+    filtered = [s for s in fno_stocks if s not in BAD_TICKERS]
+    print(f"📊 Final tickers: {len(filtered)} stocks (removed {len(fno_stocks) - len(filtered)} bad tickers)")
+    
+    return filtered
 
 TICKERS = get_ticker_universe()
 START_DATE = (datetime.now() - timedelta(days=365)).strftime("%Y-%m-%d")
