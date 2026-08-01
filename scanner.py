@@ -9,7 +9,19 @@ Professional Pair Trading Scanner V17.2 - FUTURES DATA
 - NO yfinance fallback
 - DEBUG: Data shape, row counts, and null values
 """
+print("STEP-1", flush=True)
 
+import pandas as pd
+print("STEP-2", flush=True)
+
+import numpy as np
+print("STEP-3", flush=True)
+
+from pair_engine import *
+print("STEP-4", flush=True)
+
+from angel_api import AngelAPI
+print("STEP-5", flush=True)
 import pandas as pd
 import numpy as np
 from datetime import datetime, timedelta
