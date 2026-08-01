@@ -1,16 +1,8 @@
 """
-Professional Pair Trading Scanner V17.2 - FUTURES DATA
+Professional Pair Trading Scanner V19 - FULL DEBUG STEPS
 ===============================================================================
-- Uses Angel One API for Futures Historical Data
-- All filters (Sector, Correlation, Cointegration, Beta, ADF, Volatility, Liquidity)
-- Telegram alerts for ENTRY and WAIT
-- WAIT pairs show BUY/SELL direction
-- Runs once and exits
-- NO yfinance fallback
-- DEBUG: Data shape, row counts, and null values
 """
 
-# ============ STEP 1 ============
 print("STEP-1", flush=True)
 
 import pandas as pd
@@ -30,12 +22,10 @@ warnings.filterwarnings('ignore')
 
 print("STEP-4", flush=True)
 
-# ============ IMPORT FROM PAIR ENGINE ============
 from pair_engine import *
 
 print("STEP-5", flush=True)
 
-# ============ IMPORT ANGEL API ============
 try:
     from angel_api import AngelAPI
     print("STEP-6", flush=True)
@@ -43,8 +33,10 @@ except ImportError:
     print("❌ angel_api.py not found.")
     AngelAPI = None
 
+print("STEP-7", flush=True)
+
 # ==================== CONFIGURATION ====================
-MAX_WORKERS = 2  # Parallel workers for data fetch
+MAX_WORKERS = 2
 
 # ==================== TELEGRAM ====================
 try:
@@ -53,6 +45,8 @@ except ImportError:
     TELEGRAM_BOT_TOKEN = ""
     TELEGRAM_CHAT_ID = "953275457"
     TELEGRAM_ENABLED = True
+
+print("STEP-8", flush=True)
 
 def send_telegram_alert(pairs_df, alert_type="ENTRY"):
     if not TELEGRAM_ENABLED or not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
@@ -129,39 +123,36 @@ def send_telegram_alert(pairs_df, alert_type="ENTRY"):
 
 # ==================== F&O STOCKS ====================
 def get_ticker_universe():
+    print("🔍 [STEP-9] Getting ticker universe...", flush=True)
     fno_stocks = get_fno_stocks_from_nse()
     
-    # ========== DEBUG: Check NSE response ==========
-    print(f"🔍 NSE returned: {len(fno_stocks) if fno_stocks else 0} stocks")
+    print(f"🔍 NSE returned: {len(fno_stocks) if fno_stocks else 0} stocks", flush=True)
     
     if not fno_stocks or len(fno_stocks) < 50:
-        print(f"⚠️ Fallback to STATIC_FNO_STOCKS ({len(STATIC_FNO_STOCKS)} stocks)")
+        print(f"⚠️ Fallback to STATIC_FNO_STOCKS ({len(STATIC_FNO_STOCKS)} stocks)", flush=True)
         fno_stocks = STATIC_FNO_STOCKS
     else:
-        print(f"✅ Using NSE F&O list ({len(fno_stocks)} stocks)")
+        print(f"✅ Using NSE F&O list ({len(fno_stocks)} stocks)", flush=True)
     
-    # Remove bad tickers
     filtered = [s for s in fno_stocks if s not in BAD_TICKERS]
-    print(f"📊 Final tickers: {len(filtered)} stocks (removed {len(fno_stocks) - len(filtered)} bad tickers)")
-    
+    print(f"📊 Final tickers: {len(filtered)} stocks", flush=True)
     return filtered
 
+print("STEP-9", flush=True)
 TICKERS = get_ticker_universe()
 START_DATE = (datetime.now() - timedelta(days=365)).strftime("%Y-%m-%d")
 END_DATE = datetime.now().strftime("%Y-%m-%d")
 
-print(f"📊 Total stocks loaded: {len(TICKERS)}")
+print(f"📊 Total stocks loaded: {len(TICKERS)}", flush=True)
 
-# ==================== DATA FETCHING (Parallel + Per-Worker Login) ====================
+# ==================== DATA FETCHING ====================
 def fetch_data_individual(tickers, start_date, end_date):
-    """Fetch Futures data using Angel One API - PER-WORKER LOGIN + PARTITION"""
-    print(f"    🚀 Fetching {len(tickers)} stocks with {MAX_WORKERS} workers...")
+    print(f"    🚀 Fetching {len(tickers)} stocks with {MAX_WORKERS} workers...", flush=True)
 
     if AngelAPI is None:
-        print("    ❌ AngelAPI not available. Exiting.")
+        print("    ❌ AngelAPI not available. Exiting.", flush=True)
         return pd.DataFrame(), pd.DataFrame()
 
-    # Partition stocks into chunks for each worker
     chunk_size = max(1, len(tickers) // MAX_WORKERS)
     chunks = [tickers[i:i+chunk_size] for i in range(0, len(tickers), chunk_size)]
     
@@ -172,11 +163,11 @@ def fetch_data_individual(tickers, start_date, end_date):
     total = len(tickers)
 
     def fetch_chunk(chunk, worker_id):
-        """Fetch a chunk of stocks using a dedicated AngelAPI instance"""
-        # Each worker creates its own API instance and logs in
+        print(f"    [W{worker_id}] Creating AngelAPI instance...", flush=True)
         api = AngelAPI()
+        print(f"    [W{worker_id}] Logging in...", flush=True)
         if not api.login():
-            print(f"    ❌ Worker {worker_id}: Login failed")
+            print(f"    ❌ Worker {worker_id}: Login failed", flush=True)
             return {}, {}, 0, len(chunk)
 
         local_close = {}
@@ -188,7 +179,7 @@ def fetch_data_individual(tickers, start_date, end_date):
             clean = ticker.replace('.NS', '')
 
             try:
-                print(f"    [W{worker_id}] 🔄 {clean}...")
+                print(f"    [W{worker_id}] 🔄 {clean}...", flush=True)
                 df = api.get_historical_data(
                     symbol=clean,
                     exchange="NFO",
@@ -199,39 +190,38 @@ def fetch_data_individual(tickers, start_date, end_date):
                 if df is not None and not df.empty and len(df) > 20:
                     local_close[clean] = df['close']
                     local_volume[clean] = df['volume'] if 'volume' in df.columns else pd.Series([1000000] * len(df), index=df.index)
-                    print(f"    [W{worker_id}] ✅ {clean}: {len(df)} rows")
+                    print(f"    [W{worker_id}] ✅ {clean}: {len(df)} rows", flush=True)
                     success_count += 1
                 else:
-                    print(f"    [W{worker_id}] ⚠️ {clean}: Insufficient data")
+                    print(f"    [W{worker_id}] ⚠️ {clean}: Insufficient data", flush=True)
                     fail_count += 1
             except Exception as e:
-                print(f"    [W{worker_id}] ❌ {clean}: {str(e)[:50]}")
+                print(f"    [W{worker_id}] ❌ {clean}: {str(e)[:50]}", flush=True)
                 fail_count += 1
 
         return local_close, local_volume, success_count, fail_count
 
-    # Launch workers
     with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
         futures = [executor.submit(fetch_chunk, chunk, i) for i, chunk in enumerate(chunks)]
         
         for future in concurrent.futures.as_completed(futures):
             try:
-                close_chunk, volume_chunk, succ, fail = future.result(timeout=120)  # per worker timeout
+                close_chunk, volume_chunk, succ, fail = future.result(timeout=120)
                 close_data.update(close_chunk)
                 volume_data.update(volume_chunk)
                 successful += succ
                 failed += fail
             except Exception as e:
-                print(f"    ⚠️ Worker error: {e}")
+                print(f"    ⚠️ Worker error: {e}", flush=True)
                 failed += 1
 
-    print(f"\n    📊 Fetch Summary: {successful} successful, {failed} failed out of {total}")
+    print(f"\n    📊 Fetch Summary: {successful} successful, {failed} failed out of {total}", flush=True)
     
     if successful == 0:
-        print("    ❌ Angel API returned no data. Exiting.")
+        print("    ❌ Angel API returned no data. Exiting.", flush=True)
         return pd.DataFrame(), pd.DataFrame()
 
-    print(f"    ✅ Loaded {successful} stocks via Angel API")
+    print(f"    ✅ Loaded {successful} stocks via Angel API", flush=True)
 
     close_df = pd.DataFrame(close_data)
     volume_df = pd.DataFrame(volume_data)
@@ -243,77 +233,47 @@ def fetch_data_individual(tickers, start_date, end_date):
         close_df = close_df.loc[common_idx]
         volume_df = volume_df.loc[common_idx]
 
-    print(f"    📅 Final Data Shape: Rows={len(close_df)}, Columns={len(close_df.columns)}")
+    print(f"    📅 Final Data Shape: Rows={len(close_df)}, Columns={len(close_df.columns)}", flush=True)
     return close_df, volume_df
 
-# ==================== WRAPPER FUNCTIONS FOR SCANNER ====================
-# Initialize analyzer once
+# ==================== MAIN ====================
 analyzer = PairAnalyzer()
 
-def analyze_pair_debug(ticker1, ticker2, close_prices, volume_data):
-    """Wrapper for pair_engine's analyze_pair with debug info"""
-    result, stage = analyzer.analyze_pair(ticker1, ticker2, close_prices, volume_data)
-    if result is None:
-        return None, stage
-    return result, stage
-
-# ==================== MAIN SCANNER ====================
 def main():
-    print("=" * 80)
-    print("🚀 PROFESSIONAL PAIR TRADING SCANNER V17.4 - PARALLEL FETCH")
-    print("=" * 80)
-    print(f"📋 FILTERS (SAME AS PAIR ENGINE):")
-    print(f"   • Sector filter: ON")
-    print(f"   • Correlation ≥ {CORRELATION_THRESHOLD}")
-    print(f"   • Rolling Correlation (Window: {ZSCORE_WINDOW} days) ≥ 0.50")
-    print(f"   • Cointegration p ≤ {COINTEGRATION_THRESHOLD}")
-    print(f"   • Beta ({BETA_MIN}-{BETA_MAX})")
-    print(f"   • ADF p ≤ {ADF_THRESHOLD}")
-    print(f"   • Volatility ≤ {VOLATILITY_THRESHOLD}")
-    print(f"   • Liquidity ≥ {LIQUIDITY_THRESHOLD}")
-    print(f"   • Net Score ≥ {MIN_NET_SCORE}")
-    print(f"   • Z-Score ≥ ±{ZSCORE_ENTRY} for entry")
-    print("=" * 80)
+    print("=" * 80, flush=True)
+    print("🚀 PROFESSIONAL PAIR TRADING SCANNER V19 - FULL DEBUG", flush=True)
+    print("=" * 80, flush=True)
+    print(f"📋 FILTERS:", flush=True)
+    print(f"   • Sector filter: ON", flush=True)
+    print(f"   • Correlation ≥ {CORRELATION_THRESHOLD}", flush=True)
+    print(f"   • Rolling Correlation (Window: {ZSCORE_WINDOW} days) ≥ 0.50", flush=True)
+    print(f"   • Cointegration p ≤ {COINTEGRATION_THRESHOLD}", flush=True)
+    print(f"   • Beta ({BETA_MIN}-{BETA_MAX})", flush=True)
+    print(f"   • ADF p ≤ {ADF_THRESHOLD}", flush=True)
+    print(f"   • Volatility ≤ {VOLATILITY_THRESHOLD}", flush=True)
+    print(f"   • Liquidity ≥ {LIQUIDITY_THRESHOLD}", flush=True)
+    print(f"   • Net Score ≥ {MIN_NET_SCORE}", flush=True)
+    print(f"   • Z-Score ≥ ±{ZSCORE_ENTRY} for entry", flush=True)
+    print("=" * 80, flush=True)
 
-    print(f"\n📥 Fetching Futures data...")
+    print(f"\n📥 Fetching Futures data...", flush=True)
     close_prices, volume_data = fetch_data_individual(TICKERS, START_DATE, END_DATE)
 
     if close_prices.empty:
-        print("❌ No data available")
+        print("❌ No data available", flush=True)
         return
 
-    print(f"\n✅ Loaded {len(close_prices.columns)} stocks")
-
-    # ========== DEBUG: Check data shape ==========
-    print(f"\n🔍 Data Shape:")
-    print(f"   Rows: {len(close_prices)}")
-    print(f"   Columns: {len(close_prices.columns)}")
-
-    print("\n🔍 Row count per ticker (first 10):")
-    for c in close_prices.columns[:10]:
-        print(f"   {c}: {close_prices[c].count()} rows")
-
-    print("\n🔍 First 5 dates:")
-    print(close_prices.index[:5])
-
-    print("\n🔍 Last 5 dates:")
-    print(close_prices.index[-5:])
-
-    print("\n🔍 Stocks with most null values (top 20):")
-    print(close_prices.isna().sum().sort_values(ascending=False).head(20))
-
-    print("\n🔍 Stocks with least data (top 20):")
-    print(close_prices.count().sort_values().head(20))
+    print(f"\n✅ Loaded {len(close_prices.columns)} stocks", flush=True)
+    print(f"\n🔍 Data Shape: Rows={len(close_prices)}, Columns={len(close_prices.columns)}", flush=True)
 
     tickers = list(close_prices.columns)
-
     if len(tickers) < 2:
-        print("❌ Need at least 2 stocks")
+        print("❌ Need at least 2 stocks", flush=True)
         return
 
     pairs = [(tickers[i], tickers[j]) for i in range(len(tickers)) for j in range(i+1, len(tickers))]
     total_pairs = len(pairs)
-    print(f"\n🔍 Scanning {total_pairs:,} pairs...")
+    print(f"\n🔍 Scanning {total_pairs:,} pairs...", flush=True)
 
     results = []
     counts = {
@@ -324,7 +284,7 @@ def main():
 
     for i, (t1, t2) in enumerate(pairs):
         if (i+1) % 1000 == 0:
-            print(f"    Processing pair {i+1}/{total_pairs}...")
+            print(f"    Processing pair {i+1}/{total_pairs}...", flush=True)
 
         result, stage = analyzer.analyze_pair(t1, t2, close_prices, volume_data)
 
@@ -341,26 +301,24 @@ def main():
             else:
                 counts['Length'] += 1
 
-    # Print debug report
-    print("\n" + "="*60)
-    print("📊 FILTER-WISE PAIR COUNT REPORT:")
-    print("="*60)
-    print(f"🔄 Total pairs tested              : {total_pairs:,}")
-    print(f"❌ Failed at Sector                : {counts['Sector']:,}")
-    print(f"❌ Failed at Length/Data           : {counts['Length']:,}")
-    print(f"❌ Failed at Correlation (≥{CORRELATION_THRESHOLD})   : {counts['Correlation']:,}")
-    print(f"❌ Failed at Rolling Corr (≥0.50)  : {counts['RollCorr']:,}")
-    print(f"❌ Failed at Cointegration (p≤{COINTEGRATION_THRESHOLD}): {counts['Cointegration']:,}")
-    print(f"❌ Failed at Beta (0.5-1.5)        : {counts['Beta']:,}")
-    print(f"❌ Failed at ADF (p≤0.10)          : {counts['ADF']:,}")
-    print(f"❌ Failed at Volatility (≤0.60)    : {counts['Volatility']:,}")
-    print(f"❌ Failed at Liquidity (≥50k)      : {counts['Liquidity']:,}")
-    print(f"❌ Failed at Net Score (≥{MIN_NET_SCORE})   : {counts['NetScore']:,}")
-    print("-" * 60)
-    print(f"✅ QUALIFIED PAIRS                  : {counts['Passed']:,}")
-    print("="*60)
+    print("\n" + "="*60, flush=True)
+    print("📊 FILTER-WISE PAIR COUNT REPORT:", flush=True)
+    print("="*60, flush=True)
+    print(f"🔄 Total pairs tested              : {total_pairs:,}", flush=True)
+    print(f"❌ Failed at Sector                : {counts['Sector']:,}", flush=True)
+    print(f"❌ Failed at Length/Data           : {counts['Length']:,}", flush=True)
+    print(f"❌ Failed at Correlation (≥{CORRELATION_THRESHOLD})   : {counts['Correlation']:,}", flush=True)
+    print(f"❌ Failed at Rolling Corr (≥0.50)  : {counts['RollCorr']:,}", flush=True)
+    print(f"❌ Failed at Cointegration (p≤{COINTEGRATION_THRESHOLD}): {counts['Cointegration']:,}", flush=True)
+    print(f"❌ Failed at Beta (0.5-1.5)        : {counts['Beta']:,}", flush=True)
+    print(f"❌ Failed at ADF (p≤0.10)          : {counts['ADF']:,}", flush=True)
+    print(f"❌ Failed at Volatility (≤0.60)    : {counts['Volatility']:,}", flush=True)
+    print(f"❌ Failed at Liquidity (≥50k)      : {counts['Liquidity']:,}", flush=True)
+    print(f"❌ Failed at Net Score (≥{MIN_NET_SCORE})   : {counts['NetScore']:,}", flush=True)
+    print("-" * 60, flush=True)
+    print(f"✅ QUALIFIED PAIRS                  : {counts['Passed']:,}", flush=True)
+    print("="*60, flush=True)
 
-    # Create DataFrame
     df = pd.DataFrame(results)
 
     if not df.empty:
@@ -368,7 +326,6 @@ def main():
         df['MeanReversion_Rating'] = df.apply(get_mean_reversion_rating, axis=1)
         df['Position_Size'] = df.apply(get_position_size, axis=1)
         df['Trade_Quality'] = df.apply(get_trade_quality, axis=1)
-
         df = df.sort_values(by=['Net_Score', 'Abs_Z'], ascending=[False, False])
 
         final_columns = [
@@ -395,42 +352,40 @@ def main():
         os.makedirs(output_dir, exist_ok=True)
 
         df[final_columns].to_excel(f"{output_dir}/pair_signals_final.xlsx", index=False)
-        print(f"    ✓ pair_signals_final.xlsx ({len(df):,} pairs)")
+        print(f"    ✓ pair_signals_final.xlsx ({len(df):,} pairs)", flush=True)
 
         if not df_entry.empty:
             df_entry[final_columns].to_excel(f"{output_dir}/pair_signals_entry.xlsx", index=False)
-            print(f"    ✓ pair_signals_entry.xlsx ({len(df_entry):,} ENTRY pairs)")
+            print(f"    ✓ pair_signals_entry.xlsx ({len(df_entry):,} ENTRY pairs)", flush=True)
             send_telegram_alert(df_entry, alert_type="ENTRY")
 
         if not df_wait.empty:
             df_wait[final_columns].to_excel(f"{output_dir}/pair_signals_wait.xlsx", index=False)
-            print(f"    ✓ pair_signals_wait.xlsx ({len(df_wait):,} WAIT pairs)")
+            print(f"    ✓ pair_signals_wait.xlsx ({len(df_wait):,} WAIT pairs)", flush=True)
             df_wait_top10 = df_wait.nlargest(10, ['Net_Score', 'Abs_Z'])
             send_telegram_alert(df_wait_top10, alert_type="WAIT")
 
         df_top10 = df_entry.nlargest(10, ['Net_Score', 'Abs_Z']) if not df_entry.empty else df.nlargest(10, ['Net_Score', 'Abs_Z'])
         df_top10[final_columns].to_excel(f"{output_dir}/pair_signals_top10.xlsx", index=False)
-        print(f"    ✓ pair_signals_top10.xlsx ({len(df_top10)} best opportunities)")
+        print(f"    ✓ pair_signals_top10.xlsx ({len(df_top10)} best opportunities)", flush=True)
 
-        # Create ZIP
         with zipfile.ZipFile("pair_signals.zip", 'w', zipfile.ZIP_DEFLATED) as z:
             for f in os.listdir(output_dir):
                 if f.endswith('.xlsx'):
                     z.write(os.path.join(output_dir, f), f)
-        print(f"    ✅ pair_signals.zip created")
-
+        print(f"    ✅ pair_signals.zip created", flush=True)
     else:
-        print("    ⚠️ No pairs found")
+        print("    ⚠️ No pairs found", flush=True)
 
-    print("\n" + "=" * 80)
-    print("✅ SCAN COMPLETE!")
-    print(f"    Pairs tested: {total_pairs:,}")
-    print(f"    Qualified pairs: {len(results):,}")
+    print("\n" + "=" * 80, flush=True)
+    print("✅ SCAN COMPLETE!", flush=True)
+    print(f"    Pairs tested: {total_pairs:,}", flush=True)
+    print(f"    Qualified pairs: {len(results):,}", flush=True)
     if not df.empty:
-        print(f"    ENTRY PAIRS: {len(df[df['Entry_Status'] == '✅ ENTRY']):,}")
-        print(f"    WAIT PAIRS: {len(df[df['Entry_Status'] == '⏳ WAIT']):,}")
-    print("=" * 80)
+        print(f"    ENTRY PAIRS: {len(df[df['Entry_Status'] == '✅ ENTRY']):,}", flush=True)
+        print(f"    WAIT PAIRS: {len(df[df['Entry_Status'] == '⏳ WAIT']):,}", flush=True)
+    print("=" * 80, flush=True)
 
 if __name__ == "__main__":
     main()
-    print("✅ GitHub Actions workflow finished successfully. Exiting now.")
+    print("✅ GitHub Actions workflow finished successfully. Exiting now.", flush=True)
