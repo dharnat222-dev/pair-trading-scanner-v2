@@ -2,7 +2,7 @@
 Angel One API Module - V17.2 WITH HISTORICAL FUTURES DATA
 ===========================================================
 - Mock Mode Support
-- Real API Support (smartapi-python)
+- Real API Support (smartapi-python / SmartApi)
 - Historical Futures Data (getCandleData)
 - Order Placement, LTP, Search
 - Compatible with Scanner, Backtest, Login
@@ -16,6 +16,23 @@ from datetime import datetime, timedelta
 import warnings
 warnings.filterwarnings('ignore')
 
+# ==================== IMPORT SMARTAPI (BOTH FORMATS) ====================
+SmartConnect = None
+SMART_IMPORT_SOURCE = None
+
+try:
+    from SmartApi import SmartConnect
+    SMART_IMPORT_SOURCE = "SmartApi"
+    print("✅ Imported SmartConnect from SmartApi")
+except ImportError:
+    try:
+        from smartapi import SmartConnect
+        SMART_IMPORT_SOURCE = "smartapi"
+        print("✅ Imported SmartConnect from smartapi")
+    except ImportError:
+        print("❌ SmartConnect not found. Install smartapi-python")
+        SmartConnect = None
+
 # ==================== IMPORT CONFIG ====================
 try:
     from config import (
@@ -24,6 +41,7 @@ try:
         PASSWORD, TOTP_SECRET,
         USE_MOCK_API
     )
+    print(f"📋 Config loaded: USE_MOCK_API={USE_MOCK_API}")
 except ImportError:
     ANGEL_API_KEY = ""
     ANGEL_CLIENT_ID = ""
@@ -32,6 +50,7 @@ except ImportError:
     PASSWORD = ""
     TOTP_SECRET = ""
     USE_MOCK_API = True
+    print("⚠️ config.py not found, using defaults")
 
 # ==================== ANGEL ONE API CLASS ====================
 class AngelAPI:
@@ -50,9 +69,12 @@ class AngelAPI:
         self._logged_in = False
 
         print(f"🔧 AngelAPI initialized (Mock Mode: {USE_MOCK_API})")
+        print(f"🔧 SmartConnect available: {SmartConnect is not None} (from {SMART_IMPORT_SOURCE})")
 
     def login(self):
         """Login to Angel One and get session"""
+        print(f"🔐 Login attempt - USE_MOCK_API={USE_MOCK_API}")
+        
         if USE_MOCK_API:
             print("🔧 MOCK MODE: Logging in...")
             self.is_connected = True
@@ -62,8 +84,13 @@ class AngelAPI:
             print("✅ Mock login successful!")
             return True
 
+        if SmartConnect is None:
+            print("❌ SmartConnect not available. Switching to mock mode.")
+            self.is_connected = True
+            self._logged_in = True
+            return True
+
         try:
-            from smartapi import SmartConnect
             print("🔐 Logging into Angel One (Real API)...")
             obj = SmartConnect(api_key=self.api_key)
             
@@ -74,8 +101,9 @@ class AngelAPI:
             try:
                 import pyotp
                 totp_code = pyotp.TOTP(self.totp).now()
-            except:
-                print("⚠️ pyotp not installed, trying direct TOTP")
+                print(f"🔑 TOTP generated: {totp_code}")
+            except ImportError:
+                print("⚠️ pyotp not installed, using TOTP as-is")
                 totp_code = self.totp
 
             data = obj.generateSession(
@@ -96,27 +124,26 @@ class AngelAPI:
                 print(f"❌ Login failed: {data}")
                 return False
                 
-        except ImportError:
-            print("⚠️ smartapi-python not installed, using mock")
+        except Exception as e:
+            print(f"❌ Login error: {e}")
+            print("⚠️ Falling back to mock mode...")
             self.is_connected = True
             self._logged_in = True
             return True
-        except Exception as e:
-            print(f"❌ Login error: {e}")
-            return False
 
     def connect(self, login_obj=None):
         """Connect to Angel One API (kept for backward compatibility)"""
         if login_obj:
             self._session = login_obj
             self.is_connected = True
+            self._logged_in = True
             print("✅ Connected via existing session")
             return True
         return self.login()
 
     def get_symbol_token(self, symbol, exchange="NSE"):
         """Search symbol and return token"""
-        if USE_MOCK_API:
+        if USE_MOCK_API or self._session is None:
             return f"MOCK_TOKEN_{symbol}"
 
         try:
@@ -146,7 +173,7 @@ class AngelAPI:
         if from_date is None:
             from_date = (datetime.now() - timedelta(days=730)).strftime("%Y-%m-%d")
 
-        if USE_MOCK_API:
+        if USE_MOCK_API or self._session is None:
             print(f"🔧 MOCK HISTORICAL: {symbol} from {from_date} to {to_date}")
             try:
                 start = datetime.strptime(from_date, "%Y-%m-%d")
@@ -175,8 +202,6 @@ class AngelAPI:
 
         # Real API flow
         try:
-            from smartapi import SmartConnect
-            
             # Get symbol token
             token = self.get_symbol_token(symbol, exchange)
             if not token:
@@ -224,7 +249,7 @@ class AngelAPI:
 
     def get_ltp(self, symbol, exchange="NSE"):
         """Get Last Traded Price"""
-        if USE_MOCK_API:
+        if USE_MOCK_API or self._session is None:
             import random
             ltp = round(random.uniform(100, 2000), 2)
             return {'ltp': ltp, 'symbol': symbol, 'status': True}
@@ -254,7 +279,7 @@ class AngelAPI:
             print("❌ Not connected to API")
             return None
 
-        if USE_MOCK_API:
+        if USE_MOCK_API or self._session is None:
             order_id = f"MOCK_{int(time.time())}_{symbol}"
             print(f"🔧 MOCK ORDER: {side} {qty} {symbol} @ {order_type}")
             return {
@@ -298,7 +323,7 @@ class AngelAPI:
 
     def get_position(self):
         """Get current positions"""
-        if USE_MOCK_API:
+        if USE_MOCK_API or self._session is None:
             return {'status': True, 'data': []}
         try:
             if self._session:
@@ -310,7 +335,7 @@ class AngelAPI:
 
     def get_holdings(self):
         """Get holdings"""
-        if USE_MOCK_API:
+        if USE_MOCK_API or self._session is None:
             return {'status': True, 'data': []}
         try:
             if self._session:
@@ -322,7 +347,7 @@ class AngelAPI:
 
     def search_symbol(self, symbol):
         """Search symbol"""
-        if USE_MOCK_API:
+        if USE_MOCK_API or self._session is None:
             print(f"🔧 MOCK SEARCH: {symbol}")
             return {
                 'status': True,
