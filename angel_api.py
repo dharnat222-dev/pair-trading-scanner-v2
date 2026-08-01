@@ -43,7 +43,6 @@ class AngelAPI:
         self.auth_token = None
         self.refresh_token = None
         self.feed_token = None
-        
         print("✅ [angel_api] __init__ COMPLETE", flush=True)
 
     def login(self):
@@ -70,6 +69,7 @@ class AngelAPI:
                 self.auth_token = data.get('jwtToken')
                 self.refresh_token = data.get('refreshToken')
                 self.feed_token = data.get('feedToken')
+                print(f"🔑 Auth Token: {self.auth_token[:20]}... (truncated)", flush=True)
                 print("✅ Login successful", flush=True)
                 self._build_token_dictionary()
                 return True
@@ -141,10 +141,54 @@ class AngelAPI:
         if to_date is None:
             to_date = datetime.now().strftime("%Y-%m-%d")
         
-        # CORRECT URL (angelone.in)
+        # ========== 1) Try SDK getCandleData (pass a single dict) ==========
+        if hasattr(self.obj, 'getCandleData'):
+            historic_params = {
+                "exchange": exchange,
+                "symboltoken": token,
+                "interval": interval,
+                "fromdate": from_date,
+                "todate": to_date
+            }
+            for attempt in range(max_retries):
+                try:
+                    print(f"📊 {symbol} (token={token}) via SDK...", flush=True)
+                    data = self.obj.getCandleData(historic_params)
+                    if data and 'data' in data:
+                        df = pd.DataFrame(data['data'])
+                        if not df.empty:
+                            df['datetime'] = pd.to_datetime(df['datetime'])
+                            df.set_index('datetime', inplace=True)
+                            rename_map = {
+                                'open': 'open', 'high': 'high', 
+                                'low': 'low', 'close': 'close', 
+                                'volume': 'volume'
+                            }
+                            rename_existing = {k: v for k, v in rename_map.items() if k in df.columns}
+                            if rename_existing:
+                                df.rename(columns=rename_existing, inplace=True)
+                            print(f"✅ {symbol}: {len(df)} rows (SDK)", flush=True)
+                            return df
+                        else:
+                            print(f"⚠️ {symbol}: Empty data (SDK)", flush=True)
+                            return pd.DataFrame()
+                    else:
+                        print(f"⚠️ {symbol}: SDK returned no data", flush=True)
+                        return pd.DataFrame()
+                except Exception as e:
+                    error_msg = str(e).lower()
+                    if 'rate' in error_msg or 'access' in error_msg:
+                        print(f"⚠️ Rate limit, retry {attempt+1}/{max_retries}...", flush=True)
+                        time.sleep(1 + attempt * 0.5)
+                        continue
+                    else:
+                        print(f"❌ SDK error for {symbol}: {e}", flush=True)
+                        # If SDK fails, try REST fallback
+                        break
+            # If SDK fails, fallback to REST
+            print(f"⚠️ SDK failed, using REST fallback for {symbol}", flush=True)
+        # ========== 2) REST fallback ==========
         url = "https://apiconnect.angelone.in/rest/secure/angelbroking/historical/v1/getCandleData"
-        
-        # CORRECT HEADERS
         headers = {
             "Authorization": f"Bearer {self.auth_token}",
             "Content-Type": "application/json",
@@ -154,9 +198,10 @@ class AngelAPI:
             "X-ClientLocalIP": "127.0.0.1",
             "X-ClientPublicIP": "127.0.0.1",
             "X-MACAddress": "00:00:00:00:00:00",
-            "X-UserType": "USER"
+            "X-UserType": "USER",
+            "X-ClientCode": self.client_id,   # <-- IMPORTANT!
+            "X-FeedToken": self.feed_token or ""
         }
-        
         payload = {
             "exchange": exchange,
             "symboltoken": token,
@@ -164,18 +209,10 @@ class AngelAPI:
             "fromdate": from_date,
             "todate": to_date
         }
-        
         for attempt in range(max_retries):
             try:
-                print(f"📊 {symbol} (token={token})...", flush=True)
+                print(f"📊 {symbol} (token={token}) via REST...", flush=True)
                 resp = requests.post(url, headers=headers, json=payload, timeout=15)
-                
-                # ========== DEBUG: Status, Text, Headers ==========
-                print(f"    Status: {resp.status_code}", flush=True)
-                print(f"    Response: {resp.text[:500]}", flush=True)
-                print(f"    Headers: {dict(resp.headers)}", flush=True)
-                # ================================================
-                
                 if resp.status_code == 200:
                     data = resp.json()
                     if data.get('status') and 'data' in data:
@@ -195,10 +232,10 @@ class AngelAPI:
                             rename_existing = {k: v for k, v in rename_map.items() if k in df.columns}
                             if rename_existing:
                                 df.rename(columns=rename_existing, inplace=True)
-                            print(f"✅ {symbol}: {len(df)} rows", flush=True)
+                            print(f"✅ {symbol}: {len(df)} rows (REST)", flush=True)
                             return df
                         else:
-                            print(f"⚠️ {symbol}: Empty data", flush=True)
+                            print(f"⚠️ {symbol}: Empty data (REST)", flush=True)
                             return pd.DataFrame()
                     else:
                         print(f"⚠️ {symbol}: API error - {data.get('message', 'Unknown')}", flush=True)
@@ -215,6 +252,7 @@ class AngelAPI:
                     continue
                 else:
                     print(f"⚠️ {symbol}: HTTP {resp.status_code}", flush=True)
+                    print(f"    Response: {resp.text[:200]}", flush=True)
                     return pd.DataFrame()
             except Exception as e:
                 print(f"❌ {symbol}: {str(e)[:80]}", flush=True)
