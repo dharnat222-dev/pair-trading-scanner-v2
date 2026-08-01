@@ -87,23 +87,23 @@ class AngelAPI:
             "X-UserType": "USER",
             "X-SourceID": "WEB"
         }
+     def get_historical_data(
+    self,
+    symbol,
+    interval="ONE_DAY",
+    days=365
+):
+    token = self.get_token(symbol)
 
-    def get_historical_data(
-        self,
-        symbol,
-        interval="ONE_DAY",
-        days=365
-    ):
-        token = self.get_token(symbol)
+    if not token:
+        print(f"⚠️ {symbol}: Token not found")
+        return None
 
-        if not token:
-            print(f"⚠️ {symbol}: Token not found")
-            return None
-
+    try:
         to_date = datetime.now()
         from_date = to_date - timedelta(days=days)
 
-        payload = {
+        params = {
             "exchange": "NSE",
             "symboltoken": token,
             "interval": interval,
@@ -111,64 +111,40 @@ class AngelAPI:
             "todate": to_date.strftime("%Y-%m-%d 15:30")
         }
 
-        url = "https://apiconnect.angelone.in/rest/secure/angelbroking/historical/v1/getCandleData"
+        result = self.smart.getCandleData(params)
 
-        try:
-            response = requests.post(
-                url,
-                headers=self.get_headers(),
-                json=payload,
-                timeout=30
-            )
+        if not result or not result.get("status"):
+            print(f"❌ {symbol}: {result.get('message', 'Unknown Error') if result else 'No response'}")
+            return None
 
-            if response.status_code != 200:
-                print(f"❌ {symbol}: HTTP {response.status_code}")
-                return None
+        candles = result.get("data", [])
+        if not candles:
+            print(f"⚠️ {symbol}: Empty data")
+            return None
 
-            result = response.json()
-
-            if not result.get("status"):
-                print(f"❌ {symbol}: {result.get('message')}")
-                return None
-
-            candles = result.get("data")
-
-            if not candles:
-                print(f"⚠️ {symbol}: Empty data")
-                return None
-
-            df = pd.DataFrame(
-                candles,
-                columns=[
-                    "datetime",
-                    "open",
-                    "high",
-                    "low",
-                    "close",
-                    "volume"
-                ]
-            )
-
-            df["datetime"] = pd.to_datetime(df["datetime"])
-
-            for col in [
+        df = pd.DataFrame(
+            candles,
+            columns=[
+                "datetime",
                 "open",
                 "high",
                 "low",
                 "close",
                 "volume"
-            ]:
-                df[col] = pd.to_numeric(df[col])
+            ]
+        )
 
-            df.set_index("datetime", inplace=True)
+        df["datetime"] = pd.to_datetime(df["datetime"])
+        df.set_index("datetime", inplace=True)
 
-            print(f"✅ {symbol}: {len(df)} candles")
+        for col in ["open", "high", "low", "close", "volume"]:
+            df[col] = pd.to_numeric(df[col])
 
-            return df
+        return df
 
-        except Exception as e:
-            print(f"❌ {symbol}: {e}")
-            return None
+    except Exception as e:
+        print(f"❌ {symbol}: {e}")
+        return None
 
     def logout(self):
         try:
@@ -178,10 +154,3 @@ class AngelAPI:
             pass
 
 
-if __name__ == "__main__":
-    api = AngelAPI()
-    df = api.get_historical_data("RELIANCE")
-    if df is not None:
-        print(df.tail())
-    else:
-        print("❌ No data received")
