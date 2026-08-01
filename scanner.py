@@ -47,8 +47,8 @@ except ImportError:
     TELEGRAM_ENABLED = True
 
 print("STEP-8", flush=True)
-def send_telegram_alert(pairs_df, alert_type="ENTRY"):
 
+def send_telegram_alert(pairs_df, alert_type="ENTRY"):
     print("🚀 send_telegram_alert CALLED", flush=True)
     print(f"Enabled: {TELEGRAM_ENABLED}", flush=True)
     print(f"Bot Token Present: {bool(TELEGRAM_BOT_TOKEN)}", flush=True)
@@ -65,8 +65,6 @@ def send_telegram_alert(pairs_df, alert_type="ENTRY"):
         return
 
     print(f"📨 Sending {len(pairs_df)} pairs", flush=True)
-    if pairs_df.empty:
-        return
 
     if alert_type == "ENTRY":
         title = "🚨 *PAIRS TRADING ALERT* 🚨"
@@ -128,16 +126,17 @@ def send_telegram_alert(pairs_df, alert_type="ENTRY"):
     message += f"\n{footer}"
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
     payload = {'chat_id': TELEGRAM_CHAT_ID, 'text': message, 'parse_mode': 'Markdown'}
-response = requests.post(url, data=payload, timeout=10)
 
-print(f"Status Code: {response.status_code}", flush=True)
-print(f"Response: {response.text}", flush=True)
+    # ========== FIXED: Indentation – now inside the function ==========
+    response = requests.post(url, data=payload, timeout=10)
 
-if response.status_code == 200:
-    print("✅ Telegram message sent!", flush=True)
-else:
-    print("❌ Telegram API Failed", flush=True)    
-       
+    print(f"Status Code: {response.status_code}", flush=True)
+    print(f"Response: {response.text}", flush=True)
+
+    if response.status_code == 200:
+        print("✅ Telegram message sent!", flush=True)
+    else:
+        print("❌ Telegram API Failed", flush=True)
 
 # ==================== F&O STOCKS ====================
 def get_ticker_universe():
@@ -278,7 +277,6 @@ def main():
     print(f"\n✅ Loaded {len(close_prices.columns)} stocks", flush=True)
     print(f"\n🔍 Data Shape: Rows={len(close_prices)}, Columns={len(close_prices.columns)}", flush=True)
 
-    # ========== FIXED: Missing stocks check ==========
     expected = set(TICKERS)
     loaded = set(close_prices.columns)
     missing = sorted(expected - loaded)
@@ -290,14 +288,13 @@ def main():
     if missing:
         print("❌ Missing Symbols:", flush=True)
         for s in missing:
-            print(f"   - {s}", flush=True)   # <-- FIXED: single line
+            print(f"   - {s}", flush=True)
 
-    # ========== FIXED: tickers assignment ==========
-    tickers = list(close_prices.columns)   # <-- FIXED: combined line
+    tickers = list(close_prices.columns)
 
     if len(tickers) < 2:
         print("❌ Need at least 2 stocks", flush=True)
-        return   # <-- FIXED: correct indentation
+        return
 
     pairs = [(tickers[i], tickers[j]) for i in range(len(tickers)) for j in range(i+1, len(tickers))]
     total_pairs = len(pairs)
