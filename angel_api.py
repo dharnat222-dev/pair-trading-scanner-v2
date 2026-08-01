@@ -13,7 +13,7 @@ try:
     from SmartApi import SmartConnect
     print("✅ [angel_api] SmartConnect imported successfully", flush=True)
 except ImportError:
-    print("❌ [angel_api] SmartConnect not found. Please install smartapi-python==1.5.5", flush=True)
+    print("❌ [angel_api] SmartConnect not found.", flush=True)
     SmartConnect = None
 
 class AngelAPI:
@@ -141,19 +141,20 @@ class AngelAPI:
         if to_date is None:
             to_date = datetime.now().strftime("%Y-%m-%d")
         
-        # ========== 1) Try SDK getCandleData with named args ==========
+        # ========== SDK getCandleData with a single dict ==========
         if hasattr(self.obj, 'getCandleData'):
+            historic_params = {
+                "exchange": exchange,
+                "symboltoken": token,
+                "interval": interval,
+                "fromdate": from_date,
+                "todate": to_date
+            }
             for attempt in range(max_retries):
                 try:
-                    print(f"📊 {symbol} (token={token}) via SDK named args...", flush=True)
-                    # Use named arguments directly
-                    data = self.obj.getCandleData(
-                        exchange=exchange,
-                        symboltoken=token,
-                        interval=interval,
-                        fromdate=from_date,
-                        todate=to_date
-                    )
+                    print(f"📊 {symbol} (token={token}) via SDK...", flush=True)
+                    # Pass the dict as a single positional argument
+                    data = self.obj.getCandleData(historic_params)
                     if data and 'data' in data:
                         df = pd.DataFrame(data['data'])
                         if not df.empty:
@@ -167,7 +168,7 @@ class AngelAPI:
                             rename_existing = {k: v for k, v in rename_map.items() if k in df.columns}
                             if rename_existing:
                                 df.rename(columns=rename_existing, inplace=True)
-                            print(f"✅ {symbol}: {len(df)} rows (SDK named)", flush=True)
+                            print(f"✅ {symbol}: {len(df)} rows (SDK)", flush=True)
                             return df
                         else:
                             print(f"⚠️ {symbol}: Empty data", flush=True)
@@ -183,36 +184,10 @@ class AngelAPI:
                         continue
                     else:
                         print(f"❌ SDK error for {symbol}: {e}", flush=True)
-                        break  # fallback to REST
-        # ========== 2) Try SDK getHistoricalData (if exists) ==========
-        if hasattr(self.obj, 'getHistoricalData'):
-            try:
-                print(f"📊 {symbol} via getHistoricalData...", flush=True)
-                data = self.obj.getHistoricalData(
-                    exchange=exchange,
-                    symboltoken=token,
-                    interval=interval,
-                    fromdate=from_date,
-                    todate=to_date
-                )
-                if data and 'data' in data:
-                    df = pd.DataFrame(data['data'])
-                    if not df.empty:
-                        df['datetime'] = pd.to_datetime(df['datetime'])
-                        df.set_index('datetime', inplace=True)
-                        rename_map = {
-                            'open': 'open', 'high': 'high', 
-                            'low': 'low', 'close': 'close', 
-                            'volume': 'volume'
-                        }
-                        rename_existing = {k: v for k, v in rename_map.items() if k in df.columns}
-                        if rename_existing:
-                            df.rename(columns=rename_existing, inplace=True)
-                        print(f"✅ {symbol}: {len(df)} rows (getHistoricalData)", flush=True)
-                        return df
-            except Exception as e:
-                print(f"⚠️ getHistoricalData failed: {e}", flush=True)
-        # ========== 3) REST fallback ==========
+                        # If SDK fails, fallback to REST (we'll try once)
+                        break
+        
+        # ========== REST fallback (if SDK fails) ==========
         print(f"⚠️ SDK failed, using REST fallback for {symbol}", flush=True)
         url = "https://apiconnect.angelone.in/rest/secure/angelbroking/historical/v1/getCandleData"
         headers = {
@@ -235,7 +210,7 @@ class AngelAPI:
             "fromdate": from_date,
             "todate": to_date
         }
-        for attempt in range(max_retries):
+        for attempt in range(1):  # only one attempt for REST fallback
             try:
                 resp = requests.post(url, headers=headers, json=payload, timeout=15)
                 if resp.status_code == 200:
@@ -261,16 +236,6 @@ class AngelAPI:
                     else:
                         print(f"⚠️ {symbol}: API error - {data.get('message', 'Unknown')}", flush=True)
                         return pd.DataFrame()
-                elif resp.status_code == 429 or 'rate' in resp.text.lower():
-                    print(f"⚠️ Rate limit, retry {attempt+1}/{max_retries}...", flush=True)
-                    time.sleep(1 + attempt * 0.5)
-                    continue
-                elif resp.status_code == 401:
-                    print("⚠️ Token expired, re-logging...", flush=True)
-                    self.is_login = False
-                    self.login()
-                    headers["Authorization"] = f"Bearer {self.auth_token}"
-                    continue
                 else:
                     print(f"⚠️ {symbol}: HTTP {resp.status_code}", flush=True)
                     return pd.DataFrame()
