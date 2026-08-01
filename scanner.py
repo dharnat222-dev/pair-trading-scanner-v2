@@ -125,15 +125,15 @@ def send_telegram_alert(pairs_df, alert_type="ENTRY"):
 def get_ticker_universe():
     print("🔍 [STEP-9] Getting ticker universe...", flush=True)
     fno_stocks = get_fno_stocks_from_nse()
-    
+
     print(f"🔍 NSE returned: {len(fno_stocks) if fno_stocks else 0} stocks", flush=True)
-    
+
     if not fno_stocks or len(fno_stocks) < 50:
         print(f"⚠️ Fallback to STATIC_FNO_STOCKS ({len(STATIC_FNO_STOCKS)} stocks)", flush=True)
         fno_stocks = STATIC_FNO_STOCKS
     else:
         print(f"✅ Using NSE F&O list ({len(fno_stocks)} stocks)", flush=True)
-    
+
     filtered = [s for s in fno_stocks if s not in BAD_TICKERS]
     print(f"📊 Final tickers: {len(filtered)} stocks", flush=True)
     return filtered
@@ -155,7 +155,7 @@ def fetch_data_individual(tickers, start_date, end_date):
 
     chunk_size = max(1, len(tickers) // MAX_WORKERS)
     chunks = [tickers[i:i+chunk_size] for i in range(0, len(tickers), chunk_size)]
-    
+
     close_data = {}
     volume_data = {}
     successful = 0
@@ -177,10 +177,10 @@ def fetch_data_individual(tickers, start_date, end_date):
             try:
                 print(f"    [W{worker_id}] 🔄 {clean}...", flush=True)
                 df = api.get_historical_data(
-    symbol=clean,
-    interval="ONE_DAY",
-    days=365
-)
+                    symbol=clean,
+                    interval="ONE_DAY",
+                    days=365
+                )
                 if df is not None and not df.empty and len(df) > 20:
                     local_close[clean] = df['close']
                     local_volume[clean] = df['volume'] if 'volume' in df.columns else pd.Series([1000000] * len(df), index=df.index)
@@ -197,7 +197,7 @@ def fetch_data_individual(tickers, start_date, end_date):
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
         futures = [executor.submit(fetch_chunk, chunk, i) for i, chunk in enumerate(chunks)]
-        
+
         for future in concurrent.futures.as_completed(futures):
             try:
                 close_chunk, volume_chunk, succ, fail = future.result(timeout=120)
@@ -210,7 +210,7 @@ def fetch_data_individual(tickers, start_date, end_date):
                 failed += 1
 
     print(f"\n    📊 Fetch Summary: {successful} successful, {failed} failed out of {total}", flush=True)
-    
+
     if successful == 0:
         print("    ❌ Angel API returned no data. Exiting.", flush=True)
         return pd.DataFrame(), pd.DataFrame()
@@ -259,26 +259,27 @@ def main():
 
     print(f"\n✅ Loaded {len(close_prices.columns)} stocks", flush=True)
     print(f"\n🔍 Data Shape: Rows={len(close_prices)}, Columns={len(close_prices.columns)}", flush=True)
-expected = set(TICKERS)
-loaded = set(close_prices.columns)
 
-missing = sorted(expected - loaded)
+    # ========== FIXED: Missing stocks check ==========
+    expected = set(TICKERS)
+    loaded = set(close_prices.columns)
+    missing = sorted(expected - loaded)
 
-print(f"\n📊 Expected Stocks : {len(expected)}", flush=True)
-print(f"📊 Loaded Stocks   : {len(loaded)}", flush=True)
-print(f"📊 Missing Stocks  : {len(missing)}", flush=True)
+    print(f"\n📊 Expected Stocks : {len(expected)}", flush=True)
+    print(f"📊 Loaded Stocks   : {len(loaded)}", flush=True)
+    print(f"📊 Missing Stocks  : {len(missing)}", flush=True)
 
-if missing:
-    print("❌ Missing Symbols:", flush=True)
-    for s in missing:
-        print(f"   - {s}", 
-flush=True)
+    if missing:
+        print("❌ Missing Symbols:", flush=True)
+        for s in missing:
+            print(f"   - {s}", flush=True)   # <-- FIXED: single line
 
-tickers = 
-    list(close_prices.columns)
-if len(tickers) < 2:
-    print("❌ Need at least 2 stocks", flush=True)
-        return
+    # ========== FIXED: tickers assignment ==========
+    tickers = list(close_prices.columns)   # <-- FIXED: combined line
+
+    if len(tickers) < 2:
+        print("❌ Need at least 2 stocks", flush=True)
+        return   # <-- FIXED: correct indentation
 
     pairs = [(tickers[i], tickers[j]) for i in range(len(tickers)) for j in range(i+1, len(tickers))]
     total_pairs = len(pairs)
@@ -348,7 +349,6 @@ if len(tickers) < 2:
             'Position_Size',  'Volatility',
             'Spread', 'Rolling_Mean', 'Rolling_Std', 
             'ZScore_Percentile',
-              
             'Avg_Volume_1', 'Avg_Volume_2',
             'ZScore_Window', 'Min_Net_Score_Required', 'ZScore_Entry_Threshold'
         ]
