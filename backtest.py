@@ -7,7 +7,7 @@ Professional Pair Trading Backtester V17.2 - PNL BASED EXITS
 - Exit ONLY on: Profit Target (₹20,000), Stop Loss (₹10,000), or Futures Expiry
 - NO Z-score based exits, NO Max Holding, NO Partial Profit
 - Real-money PnL with position sizing based on ₹10,00,000 capital
-- FIXED: Timezone safe for Excel compatibility
+- FIXED: datetime columns converted to string for Excel compatibility
 """
 
 import pandas as pd
@@ -371,19 +371,13 @@ def run_backtest():
 
     df_trades = pd.DataFrame(trades)
 
-    # ===== FIX: Remove timezone safely =====
+    # ===== FIX: Convert datetime columns to string for Excel =====
     for col in ['entry_date', 'exit_date']:
         if col in df_trades.columns:
-            # Ensure datetime
             df_trades[col] = pd.to_datetime(df_trades[col])
-            # Remove timezone if present
-            if df_trades[col].dt.tz is not None:
-                df_trades[col] = df_trades[col].dt.tz_localize(None)
-            # Double-check for any remaining timezone
-            if hasattr(df_trades[col].dtype, 'tz') and df_trades[col].dtype.tz is not None:
-                df_trades[col] = df_trades[col].dt.tz_convert(None)
+            df_trades[col] = df_trades[col].dt.strftime('%Y-%m-%d %H:%M:%S')
     
-    df_trades['holding_days'] = (df_trades['exit_date'] - df_trades['entry_date']).dt.days
+    df_trades['holding_days'] = (pd.to_datetime(df_trades['exit_date']) - pd.to_datetime(df_trades['entry_date'])).dt.days
 
     winning = df_trades[df_trades['pnl'] > 0]
     losing = df_trades[df_trades['pnl'] < 0]
@@ -404,11 +398,11 @@ def run_backtest():
     profit_factor = gross_profit / gross_loss if gross_loss > 0 else float('inf')
     expectancy = avg_return
 
-    df_trades = df_trades.sort_values('exit_date')
-    df_trades['cumulative'] = df_trades['pnl'].cumsum()
-    df_trades['running_max'] = df_trades['cumulative'].expanding().max()
-    df_trades['drawdown'] = df_trades['cumulative'] - df_trades['running_max']
-    max_drawdown = df_trades['drawdown'].min()
+    df_trades_sorted = df_trades.sort_values('exit_date')
+    df_trades_sorted['cumulative'] = df_trades_sorted['pnl'].cumsum()
+    df_trades_sorted['running_max'] = df_trades_sorted['cumulative'].expanding().max()
+    df_trades_sorted['drawdown'] = df_trades_sorted['cumulative'] - df_trades_sorted['running_max']
+    max_drawdown = df_trades_sorted['drawdown'].min()
 
     daily_returns = df_trades['pnl'] / df_trades['holding_days']
     sharpe = daily_returns.mean() / daily_returns.std() * np.sqrt(252) if daily_returns.std() > 0 else 0
