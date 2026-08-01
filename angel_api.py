@@ -2,6 +2,7 @@ import pandas as pd
 import os
 import time
 import requests
+import json
 from datetime import datetime, timedelta
 import warnings
 warnings.filterwarnings('ignore')
@@ -39,6 +40,9 @@ class AngelAPI:
         self.expiry_map = None
         self.cache_file = "instrument_cache.pkl"
         self._historical_method = None
+        self.auth_token = None
+        self.feed_token = None
+        self.refresh_token = None
         print("✅ [angel_api] __init__ COMPLETE", flush=True)
 
     def login(self):
@@ -61,7 +65,13 @@ class AngelAPI:
             )
             if response.get('status'):
                 self.is_login = True
+                # Store tokens for REST fallback
+                self.auth_token = response.get('data', {}).get('jwtToken')
+                self.refresh_token = response.get('data', {}).get('refreshToken')
+                self.feed_token = response.get('data', {}).get('feedToken')
                 print("✅ Login successful", flush=True)
+                # Build token map after login
+                self._build_token_dictionary()
                 return True
             else:
                 print(f"❌ Login failed: {response}", flush=True)
@@ -113,10 +123,9 @@ class AngelAPI:
         except Exception as e:
             print(f"❌ Instrument download error: {e}", flush=True)
 
-    def _call_historical(self, params):
-        """Try to call historical data method, handling getCandleData positional args."""
+    def _call_historical_sdk(self, params):
+        """Try SDK methods with various argument orders."""
         if self._historical_method is None:
-            # Detect available method
             if hasattr(self.obj, 'getCandleData'):
                 self._historical_method = 'getCandleData'
             elif hasattr(self.obj, 'getHistoricalData'):
@@ -127,40 +136,38 @@ class AngelAPI:
         
         method = getattr(self.obj, self._historical_method)
         
-        # For getCandleData, use positional arguments in the expected order.
+        # For getCandleData, try multiple positional orders.
         if self._historical_method == 'getCandleData':
-            # Common signature: getCandleData(exchange, symboltoken, interval, fromdate, todate)
-            # Try multiple orders if needed.
-            args_variants = [
-                (params['exchange'], params['symboltoken'], params['interval'], params['fromdate'], params['todate']),
-                (params['symboltoken'], params['exchange'], params['interval'], params['fromdate'], params['todate']),
-                (params['exchange'], params['symboltoken'], params['fromdate'], params['todate'], params['interval']),
-            ]
-            for args in args_variants:
-                try:
-                    return method(*args)
-                except TypeError as e:
-                    # If we get a TypeError about arguments, try next variant
-                    if 'positional' in str(e) or 'argument' in str(e):
-                        continue
-                    else:
-                        raise
-                except Exception as e:
-                    # If it fails for other reasons, break and try getHistoricalData fallback
-                    print(f"⚠️ getCandleData variant failed: {e}", flush=True)
-                    break
-            # If all positional variants fail, try keyword args without 'exchange'
+            # Attempt to get method signature if possible
             try:
-                return method(
-                    symboltoken=params['symboltoken'],
-                    interval=params['interval'],
-                    fromdate=params['fromdate'],
-                    todate=params['todate']
-                )
+                import inspect
+                sig = inspect.signature(method)
+                print(f"ℹ️ getCandleData signature: {sig}", flush=True)
             except:
                 pass
-            print("❌ All getCandleData attempts failed.", flush=True)
-            return None
+            
+            # Common orders to try
+            orders = [
+                (params['exchange'], params['symboltoken'], params['interval'], params['fromdate'], params['todate']),
+                (params['exchange'], params['symboltoken'], params['fromdate'], params['todate'], params['interval']),
+                (params['symboltoken'], params['exchange'], params['interval'], params['fromdate'], params['todate']),
+                (params['symboltoken'], params['exchange'], params['fromdate'], params['todate'], params['interval']),
+                (params['symboltoken'], params['interval'], params['fromdate'], params['todate']),  # without exchange
+            ]
+            for args in orders:
+                try:
+                    result = method(*args)
+                    if result and 'data' in result:
+                        return result
+                except TypeError as e:
+                    continue
+                except Exception as e:
+                    # If it fails with other error, break out and try REST fallback
+                    print(f"⚠️ SDK call failed with: {e}", flush=True)
+                    break
+            # If all fail, fallback to REST
+            print("⚠️ All SDK attempts failed, using REST fallback", flush=True)
+            return self._call_historical_rest(params)
         
         elif self._historical_method == 'getHistoricalData':
             try:
@@ -169,6 +176,42 @@ class AngelAPI:
                 print(f"⚠️ getHistoricalData failed: {e}", flush=True)
                 return None
         return None
+
+    def _call_historical_rest(self, params):
+        """Fallback: use direct REST API endpoint."""
+        if not self.auth_token:
+            print("❌ No auth token for REST call", flush=True)
+            return None
+        url = "https://apiconnect.angelbroking.com/rest/secure/angelbroking/historical/v1/getCandleData"
+        headers = {
+            "Authorization": f"Bearer {self.auth_token}",
+            "X-ClientCode": self.client_id,
+            "X-FeedToken": self.feed_token or "",
+            "X-Source": "WEB",
+            "X-UserType": "USER",
+            "Content-Type": "application/json"
+        }
+        payload = {
+            "exchange": params['exchange'],
+            "symboltoken": params['symboltoken'],
+            "interval": params['interval'],
+            "fromdate": params['fromdate'],
+            "todate": params['todate']
+        }
+        try:
+            resp = requests.post(url, headers=headers, json=payload, timeout=15)
+            if resp.status_code == 200:
+                data = resp.json()
+                if data.get('status'):
+                    return data
+                else:
+                    print(f"⚠️ REST error: {data.get('message')}", flush=True)
+            else:
+                print(f"⚠️ REST HTTP {resp.status_code}", flush=True)
+            return None
+        except Exception as e:
+            print(f"⚠️ REST exception: {e}", flush=True)
+            return None
 
     def get_historical_data(self, symbol, exchange="NFO", interval="ONE_DAY", 
                             from_date=None, to_date=None, max_retries=2):
@@ -201,7 +244,7 @@ class AngelAPI:
         for attempt in range(max_retries):
             try:
                 print(f"📊 {symbol} (token={token})...", flush=True)
-                data = self._call_historical(params)
+                data = self._call_historical_sdk(params)
                 if data and 'data' in data:
                     df = pd.DataFrame(data['data'])
                     if not df.empty:
