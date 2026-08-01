@@ -699,7 +699,9 @@ def get_trade_quality(row):
     elif net_score >= 3:
         net_quality = 60
     else:
-        net_quality = 30    z_quality = min(z_score / ZSCORE_ENTRY, 1.0) * 100
+        net_quality = 30
+
+    z_quality = min(z_score / ZSCORE_ENTRY, 1.0) * 100
     combined = (0.5 * net_quality + 0.3 * mr_prob + 0.2 * z_quality)
 
     if combined >= 85:
