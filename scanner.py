@@ -177,12 +177,10 @@ def fetch_data_individual(tickers, start_date, end_date):
             try:
                 print(f"    [W{worker_id}] 🔄 {clean}...", flush=True)
                 df = api.get_historical_data(
-                    symbol=clean,
-                    exchange="NFO",
-                    interval="ONE_DAY",
-                    from_date=start_date,
-                    to_date=end_date
-                )
+    symbol=clean,
+    interval="ONE_DAY",
+    days=365
+)
                 if df is not None and not df.empty and len(df) > 20:
                     local_close[clean] = df['close']
                     local_volume[clean] = df['volume'] if 'volume' in df.columns else pd.Series([1000000] * len(df), index=df.index)
