@@ -1,4 +1,4 @@
-name: Pair Trading Scanner V5
+name: Pair Trading Scanner V5 - Angel One API
 
 on:
   push:
@@ -32,12 +32,14 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Run Scanner
+      - name: Run Scanner (Angel One API)
         env:
-          ANGEL_CLIENT_ID: ${{ secrets.ANGEL_CLIENT_ID }}
+          # Angel One API Credentials (GitHub Secrets માં સેવ કરો)
           ANGEL_API_KEY: ${{ secrets.ANGEL_API_KEY }}
+          ANGEL_CLIENT_ID: ${{ secrets.ANGEL_CLIENT_ID }}
           ANGEL_PASSWORD: ${{ secrets.ANGEL_PASSWORD }}
           ANGEL_TOTP_SECRET: ${{ secrets.ANGEL_TOTP_SECRET }}
+          USE_MOCK_API: ${{ secrets.USE_MOCK_API || 'true' }}
         run: python scanner.py
 
       - name: Upload Excel Reports
@@ -50,29 +52,16 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-      - name: Run Backtest
-        run: python backtest.py
+      # ========== BACKTEST DISABLED (તેમ રહેવા દો) ==========
+      # - name: Run Backtest
+      #   run: python backtest.py
 
-      - name: Upload Backtest Reports
-        uses: actions/upload-artifact@v4
-        with:
-          name: backtest-reports
-          path: |
-            output/backtest_*.xlsx
-            output/backtest_*.log
-          if-no-files-found: warn
-          retention-days: 7
-
-      # ========== 🔥 NEW: Run Trade Analysis ==========
-      - name: Run Trade Analysis
-        run: python analyze_trades.py
-
-      - name: Upload Analysis Reports
-        uses: actions/upload-artifact@v4
-        with:
-          name: analysis-reports
-          path: |
-            output/analysis_*.xlsx
-            output/analysis_*.txt
-          if-no-files-found: warn
-          retention-days: 7
+      # - name: Upload Backtest Reports
+      #   uses: actions/upload-artifact@v4
+      #   with:
+      #     name: backtest-reports
+      #     path: |
+      #       output/backtest_*.xlsx
+      #       output/backtest_*.log
+      #     if-no-files-found: warn
+      #     retention-days: 7
