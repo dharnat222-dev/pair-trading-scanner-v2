@@ -11,7 +11,7 @@ try:
     from SmartApi import SmartConnect
     print("✅ [angel_api] SmartConnect imported successfully", flush=True)
 except ImportError:
-    print("❌ [angel_api] SmartConnect not found. Please install: pip install SmartApi", flush=True)
+    print("❌ [angel_api] SmartConnect not found.", flush=True)
     SmartConnect = None
 
 class AngelAPI:
@@ -31,15 +31,13 @@ class AngelAPI:
         print(f"🔑 TOTP = {'OK' if self.totp_secret else 'MISSING'}", flush=True)
         
         if not self.api_key or not self.client_id or not self.password:
-            raise ValueError("Missing required credentials")
+            raise ValueError("Missing credentials")
         
         self.obj = SmartConnect(api_key=self.api_key)
         self.is_login = False
         self.token_map = None
         self.expiry_map = None
         self.cache_file = "instrument_cache.pkl"
-        
-        # Detect available historical method
         self._historical_method = None
         print("✅ [angel_api] __init__ COMPLETE", flush=True)
 
@@ -85,7 +83,6 @@ class AngelAPI:
             except:
                 pass
         
-        # Download from Angel One
         try:
             if hasattr(self.obj, 'get_instrument_list'):
                 df = self.obj.get_instrument_list(exchange="NFO")
@@ -117,7 +114,7 @@ class AngelAPI:
             print(f"❌ Instrument download error: {e}", flush=True)
 
     def _call_historical(self, params):
-        """Try both getHistoricalData and getCandleData."""
+        """Try to call historical data method, handling getCandleData positional args."""
         if self._historical_method is None:
             # Detect available method
             if hasattr(self.obj, 'getCandleData'):
@@ -125,35 +122,53 @@ class AngelAPI:
             elif hasattr(self.obj, 'getHistoricalData'):
                 self._historical_method = 'getHistoricalData'
             else:
-                # Fallback: check all methods
-                methods = [m for m in dir(self.obj) if 'candle' in m.lower() or 'historical' in m.lower()]
-                if methods:
-                    self._historical_method = methods[0]
-                else:
-                    print("❌ No candle/historical method found!", flush=True)
-                    return None
+                print("❌ No candle/historical method found!", flush=True)
+                return None
         
-        if not self._historical_method:
-            return None
+        method = getattr(self.obj, self._historical_method)
         
-        try:
-            method = getattr(self.obj, self._historical_method)
-            if self._historical_method == 'getCandleData':
-                # Note: getCandleData may require different params.
-                # Usually: getCandleData(exchange, symboltoken, interval, fromdate, todate)
-                # We'll adapt:
+        # For getCandleData, use positional arguments in the expected order.
+        if self._historical_method == 'getCandleData':
+            # Common signature: getCandleData(exchange, symboltoken, interval, fromdate, todate)
+            # Try multiple orders if needed.
+            args_variants = [
+                (params['exchange'], params['symboltoken'], params['interval'], params['fromdate'], params['todate']),
+                (params['symboltoken'], params['exchange'], params['interval'], params['fromdate'], params['todate']),
+                (params['exchange'], params['symboltoken'], params['fromdate'], params['todate'], params['interval']),
+            ]
+            for args in args_variants:
+                try:
+                    return method(*args)
+                except TypeError as e:
+                    # If we get a TypeError about arguments, try next variant
+                    if 'positional' in str(e) or 'argument' in str(e):
+                        continue
+                    else:
+                        raise
+                except Exception as e:
+                    # If it fails for other reasons, break and try getHistoricalData fallback
+                    print(f"⚠️ getCandleData variant failed: {e}", flush=True)
+                    break
+            # If all positional variants fail, try keyword args without 'exchange'
+            try:
                 return method(
-                    exchange=params['exchange'],
                     symboltoken=params['symboltoken'],
                     interval=params['interval'],
                     fromdate=params['fromdate'],
                     todate=params['todate']
                 )
-            else:
-                return method(**params)
-        except Exception as e:
-            print(f"⚠️ Historical call failed: {e}", flush=True)
+            except:
+                pass
+            print("❌ All getCandleData attempts failed.", flush=True)
             return None
+        
+        elif self._historical_method == 'getHistoricalData':
+            try:
+                return method(**params)
+            except Exception as e:
+                print(f"⚠️ getHistoricalData failed: {e}", flush=True)
+                return None
+        return None
 
     def get_historical_data(self, symbol, exchange="NFO", interval="ONE_DAY", 
                             from_date=None, to_date=None, max_retries=2):
@@ -178,9 +193,9 @@ class AngelAPI:
         params = {
             'exchange': exchange,
             'symboltoken': token,
+            'interval': interval,
             'fromdate': from_date,
-            'todate': to_date,
-            'interval': interval
+            'todate': to_date
         }
         
         for attempt in range(max_retries):
@@ -208,7 +223,7 @@ class AngelAPI:
                 error_msg = str(e)
                 if 'rate' in error_msg.lower() or 'access' in error_msg.lower():
                     print(f"⚠️ Rate limit for {symbol}, retry {attempt+1}/{max_retries}...", flush=True)
-                    time.sleep(1 + attempt * 0.5)  # backoff
+                    time.sleep(1 + attempt * 0.5)
                     continue
                 else:
                     print(f"❌ {symbol}: {error_msg[:80]}", flush=True)
