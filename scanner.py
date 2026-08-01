@@ -128,25 +128,25 @@ print(f"📊 Total stocks loaded: {len(TICKERS)}")
 def fetch_data_individual(tickers, start_date, end_date):
     """Fetch Futures data using Angel One API - NO yfinance fallback"""
     print(f"    Fetching Futures data for {len(tickers)} stocks...")
-    
+
     if AngelAPI is None:
         print("    ❌ AngelAPI not available. Exiting.")
         return pd.DataFrame(), pd.DataFrame()
-    
+
     api = AngelAPI()
-    
+
     if not api.login():
         print("    ❌ Angel API login failed. Exiting.")
         return pd.DataFrame(), pd.DataFrame()
-    
+
     close_data = {}
     volume_data = {}
     total = len(tickers)
     successful = 0
-    
+
     for i, ticker in enumerate(tickers, 1):
         clean = ticker.replace('.NS', '')
-        
+
         try:
             df = api.get_historical_data(
                 symbol=clean,
@@ -155,7 +155,7 @@ def fetch_data_individual(tickers, start_date, end_date):
                 from_date=start_date,
                 to_date=end_date
             )
-            
+
             if not df.empty and len(df) > 20:
                 close_data[clean] = df['close']
                 if 'volume' in df.columns:
@@ -163,27 +163,33 @@ def fetch_data_individual(tickers, start_date, end_date):
                 else:
                     volume_data[clean] = pd.Series([1000000] * len(df), index=df.index)
                 successful += 1
-                
+
             if i % 10 == 0:
                 print(f"    Fetched {i}/{total} stocks ({successful} successful)")
-                
+
         except Exception as e:
             print(f"    ⚠️ Error fetching {clean}: {e}")
-    
+
     if successful == 0:
         print("    ❌ Angel API returned no data. Exiting.")
         return pd.DataFrame(), pd.DataFrame()
-    
+
     print(f"    ✅ Loaded {successful} stocks via Angel API")
-    
-    close_df = pd.DataFrame(close_data).dropna()
-    volume_df = pd.DataFrame(volume_data).dropna()
-    
+
+    # ========== FIX: Use dropna(how="all") to preserve rows ==========
+    close_df = pd.DataFrame(close_data)
+    volume_df = pd.DataFrame(volume_data)
+
+    # Only drop rows where ALL stocks have NaN (preserves maximum data)
+    close_df = close_df.dropna(how="all")
+    volume_df = volume_df.dropna(how="all")
+
+    # Align indices
     common_idx = close_df.index.intersection(volume_df.index)
     if len(common_idx) > 0:
         close_df = close_df.loc[common_idx]
         volume_df = volume_df.loc[common_idx]
-    
+
     return close_df, volume_df
 
 # ==================== WRAPPER FUNCTIONS FOR SCANNER ====================
@@ -205,7 +211,7 @@ def main():
     print(f"📋 FILTERS (SAME AS PAIR ENGINE):")
     print(f"   • Sector filter: ON")
     print(f"   • Correlation ≥ {CORRELATION_THRESHOLD}")
-    print(f"   • Rolling Correlation ≥ 0.50")
+    print(f"   • Rolling Correlation (Window: {ZSCORE_WINDOW} days) ≥ 0.50")
     print(f"   • Cointegration p ≤ {COINTEGRATION_THRESHOLD}")
     print(f"   • Beta ({BETA_MIN}-{BETA_MAX})")
     print(f"   • ADF p ≤ {ADF_THRESHOLD}")
@@ -223,28 +229,28 @@ def main():
         return
 
     print(f"\n✅ Loaded {len(close_prices.columns)} stocks")
-    
+
     # ========== DEBUG: Check data shape ==========
     print(f"\n🔍 Data Shape:")
     print(f"   Rows: {len(close_prices)}")
     print(f"   Columns: {len(close_prices.columns)}")
-    
+
     print("\n🔍 Row count per ticker (first 10):")
     for c in close_prices.columns[:10]:
         print(f"   {c}: {close_prices[c].count()} rows")
-    
+
     print("\n🔍 First 5 dates:")
     print(close_prices.index[:5])
-    
+
     print("\n🔍 Last 5 dates:")
     print(close_prices.index[-5:])
-    
+
     print("\n🔍 Stocks with most null values (top 20):")
     print(close_prices.isna().sum().sort_values(ascending=False).head(20))
-    
+
     print("\n🔍 Stocks with least data (top 20):")
     print(close_prices.count().sort_values().head(20))
-    
+
     tickers = list(close_prices.columns)
 
     if len(tickers) < 2:
