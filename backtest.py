@@ -7,7 +7,7 @@ Professional Pair Trading Backtester V17.2 - PNL BASED EXITS
 - Exit ONLY on: Profit Target (₹20,000), Stop Loss (₹10,000), or Futures Expiry
 - NO Z-score based exits, NO Max Holding, NO Partial Profit
 - Real-money PnL with position sizing based on ₹10,00,000 capital
-- FIXED: Timezone removed for Excel compatibility
+- FIXED: Timezone safe for Excel compatibility
 """
 
 import pandas as pd
@@ -371,11 +371,17 @@ def run_backtest():
 
     df_trades = pd.DataFrame(trades)
 
-    # ===== FIX: Remove timezone for Excel =====
-    if 'entry_date' in df_trades.columns:
-        df_trades['entry_date'] = df_trades['entry_date'].dt.tz_localize(None)
-    if 'exit_date' in df_trades.columns:
-        df_trades['exit_date'] = df_trades['exit_date'].dt.tz_localize(None)
+    # ===== FIX: Remove timezone safely =====
+    for col in ['entry_date', 'exit_date']:
+        if col in df_trades.columns:
+            # Ensure datetime
+            df_trades[col] = pd.to_datetime(df_trades[col])
+            # Remove timezone if present
+            if df_trades[col].dt.tz is not None:
+                df_trades[col] = df_trades[col].dt.tz_localize(None)
+            # Double-check for any remaining timezone
+            if hasattr(df_trades[col].dtype, 'tz') and df_trades[col].dtype.tz is not None:
+                df_trades[col] = df_trades[col].dt.tz_convert(None)
     
     df_trades['holding_days'] = (df_trades['exit_date'] - df_trades['entry_date']).dt.days
 
