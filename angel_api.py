@@ -44,14 +44,14 @@ class AngelAPI:
         self.refresh_token = None
         self.feed_token = None
         
-        # Use a session for REST calls
+        # Create a session for REST calls
         self.session = requests.Session()
         self.session.headers.update({
             "Content-Type": "application/json",
             "Accept": "application/json"
         })
         
-        # Get public IP for headers
+        # Get public IP
         self.public_ip = "127.0.0.1"
         try:
             ip_resp = requests.get("https://api.ipify.org", timeout=5)
@@ -87,7 +87,8 @@ class AngelAPI:
                 self.auth_token = data.get('jwtToken')
                 self.refresh_token = data.get('refreshToken')
                 self.feed_token = data.get('feedToken')
-                print(f"🔑 Auth Token: {self.auth_token[:20]}... (truncated)", flush=True)
+                print(f"🔑 Auth Token: {self.auth_token[:20] if self.auth_token else 'None'}... (truncated)", flush=True)
+                print(f"🔑 Feed Token: {self.feed_token[:20] if self.feed_token else 'None'}... (truncated)", flush=True)
                 print("✅ Login successful", flush=True)
                 self._build_token_dictionary()
                 return True
@@ -118,9 +119,14 @@ class AngelAPI:
                 resp = requests.get(url, timeout=30)
                 data = resp.json()
                 df = pd.DataFrame(data)
+            
             if df is None or df.empty:
+                print("❌ Failed to get instrument master", flush=True)
                 return
+            
             futures = df[(df['exch_seg'] == 'NFO') & (df['instrumenttype'] == 'FUTSTK')].copy()
+            print(f"📊 Futures stocks: {len(futures)}", flush=True)
+            
             token_map = {}
             expiry_map = {}
             for _, row in futures.iterrows():
@@ -160,13 +166,43 @@ class AngelAPI:
             to_date = datetime.now().strftime("%Y-%m-%d")
         
         # =========================================================
-        # DIRECT REST CALL (NO SDK)
+        # METHOD 1: SDK with positional arguments (try first)
         # =========================================================
+        if hasattr(self.obj, 'getCandleData'):
+            try:
+                print(f"📊 {symbol} (token={token}) via SDK positional...", flush=True)
+                data = self.obj.getCandleData(exchange, token, interval, from_date, to_date)
+                if data and 'data' in data:
+                    df = pd.DataFrame(data['data'])
+                    if not df.empty:
+                        df['datetime'] = pd.to_datetime(df['datetime'])
+                        df.set_index('datetime', inplace=True)
+                        rename_map = {
+                            'open': 'open', 'high': 'high', 
+                            'low': 'low', 'close': 'close', 
+                            'volume': 'volume'
+                        }
+                        rename_existing = {k: v for k, v in rename_map.items() if k in df.columns}
+                        if rename_existing:
+                            df.rename(columns=rename_existing, inplace=True)
+                        print(f"✅ {symbol}: {len(df)} rows (SDK positional)", flush=True)
+                        return df
+                    else:
+                        print(f"⚠️ {symbol}: Empty data (SDK)", flush=True)
+                        return pd.DataFrame()
+                else:
+                    print(f"⚠️ {symbol}: SDK returned no data", flush=True)
+            except Exception as e:
+                print(f"⚠️ SDK positional failed: {e}", flush=True)
+        
+        # =========================================================
+        # METHOD 2: REST with Feed Token
+        # =========================================================
+        print(f"⚠️ SDK failed, using REST with Feed Token for {symbol}", flush=True)
         url = "https://apiconnect.angelone.in/rest/secure/angelbroking/historical/v1/getCandleData"
         
-        # Prepare headers
         headers = {
-            "Authorization": f"Bearer {self.auth_token}",
+            "Authorization": f"Bearer {self.feed_token}",
             "X-PrivateKey": self.api_key,
             "X-ClientCode": self.client_id,
             "X-FeedToken": self.feed_token or "",
@@ -189,18 +225,8 @@ class AngelAPI:
         
         for attempt in range(max_retries):
             try:
-                print(f"📊 {symbol} (token={token})...", flush=True)
                 resp = self.session.post(url, headers=headers, json=payload, timeout=15)
-                
-                # ============ FULL DEBUG ============
                 print(f"    Status: {resp.status_code}", flush=True)
-                # Print first 200 chars of response
-                resp_text = resp.text[:200] if resp.text else "(empty)"
-                print(f"    Response: {resp_text}", flush=True)
-                # Print important headers
-                print(f"    Auth Header: {headers['Authorization'][:30]}...", flush=True)
-                # ====================================
-                
                 if resp.status_code == 200:
                     data = resp.json()
                     if data.get('status') and 'data' in data:
@@ -216,10 +242,59 @@ class AngelAPI:
                             rename_existing = {k: v for k, v in rename_map.items() if k in df.columns}
                             if rename_existing:
                                 df.rename(columns=rename_existing, inplace=True)
-                            print(f"✅ {symbol}: {len(df)} rows", flush=True)
+                            print(f"✅ {symbol}: {len(df)} rows (REST feed token)", flush=True)
                             return df
                         else:
-                            print(f"⚠️ {symbol}: Empty data", flush=True)
+                            print(f"⚠️ {symbol}: Empty data (REST)", flush=True)
+                            return pd.DataFrame()
+                    else:
+                        print(f"⚠️ {symbol}: API error - {data.get('message', 'Unknown')}", flush=True)
+                        break  # Break to try JWT token method
+                elif resp.status_code == 429:
+                    print(f"⚠️ Rate limit, retry {attempt+1}/{max_retries}...", flush=True)
+                    time.sleep(2 + attempt * 2)
+                    continue
+                elif resp.status_code == 401:
+                    print("⚠️ Token expired, re-logging...", flush=True)
+                    self.is_login = False
+                    self.login()
+                    headers["Authorization"] = f"Bearer {self.feed_token}"
+                    continue
+                else:
+                    print(f"❌ {symbol}: HTTP {resp.status_code}", flush=True)
+                    return pd.DataFrame()
+            except Exception as e:
+                print(f"❌ {symbol}: {str(e)[:80]}", flush=True)
+                return pd.DataFrame()
+        
+        # =========================================================
+        # METHOD 3: REST with JWT Token (fallback)
+        # =========================================================
+        print(f"⚠️ Feed token failed, trying REST with JWT token for {symbol}", flush=True)
+        headers["Authorization"] = f"Bearer {self.auth_token}"
+        for attempt in range(max_retries):
+            try:
+                resp = self.session.post(url, headers=headers, json=payload, timeout=15)
+                print(f"    Status: {resp.status_code}", flush=True)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    if data.get('status') and 'data' in data:
+                        df = pd.DataFrame(data['data'])
+                        if not df.empty:
+                            df['datetime'] = pd.to_datetime(df['datetime'])
+                            df.set_index('datetime', inplace=True)
+                            rename_map = {
+                                'open': 'open', 'high': 'high', 
+                                'low': 'low', 'close': 'close', 
+                                'volume': 'volume'
+                            }
+                            rename_existing = {k: v for k, v in rename_map.items() if k in df.columns}
+                            if rename_existing:
+                                df.rename(columns=rename_existing, inplace=True)
+                            print(f"✅ {symbol}: {len(df)} rows (REST jwt token)", flush=True)
+                            return df
+                        else:
+                            print(f"⚠️ {symbol}: Empty data (REST jwt)", flush=True)
                             return pd.DataFrame()
                     else:
                         print(f"⚠️ {symbol}: API error - {data.get('message', 'Unknown')}", flush=True)
@@ -228,25 +303,18 @@ class AngelAPI:
                     print(f"⚠️ Rate limit, retry {attempt+1}/{max_retries}...", flush=True)
                     time.sleep(2 + attempt * 2)
                     continue
-                elif resp.status_code == 401:
-                    print("⚠️ Token expired (401), re-logging...", flush=True)
-                    self.is_login = False
-                    self.login()
-                    headers["Authorization"] = f"Bearer {self.auth_token}"
-                    continue
                 else:
                     print(f"❌ {symbol}: HTTP {resp.status_code}", flush=True)
                     return pd.DataFrame()
             except Exception as e:
                 print(f"❌ {symbol}: {str(e)[:80]}", flush=True)
-                if attempt == max_retries - 1:
-                    return pd.DataFrame()
-                time.sleep(1)
+                return pd.DataFrame()
         return pd.DataFrame()
 
     def logout(self):
         try:
-            self.obj.logout()
+            if self.obj:
+                self.obj.logout()
             self.is_login = False
             print("✅ Logged out", flush=True)
         except:
