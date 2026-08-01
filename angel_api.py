@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 import warnings
 warnings.filterwarnings('ignore')
 
-print("🔧 [angel_api] Importing SmartConnect...", flush=True)
+print("🔧 [angel_api] Importing SmartConnect (for login only)...", flush=True)
 try:
     from SmartApi import SmartConnect
     print("✅ [angel_api] SmartConnect imported successfully", flush=True)
@@ -43,6 +43,24 @@ class AngelAPI:
         self.auth_token = None
         self.refresh_token = None
         self.feed_token = None
+        
+        # Use a session for REST calls
+        self.session = requests.Session()
+        self.session.headers.update({
+            "Content-Type": "application/json",
+            "Accept": "application/json"
+        })
+        
+        # Get public IP for headers
+        self.public_ip = "127.0.0.1"
+        try:
+            ip_resp = requests.get("https://api.ipify.org", timeout=5)
+            if ip_resp.status_code == 200:
+                self.public_ip = ip_resp.text
+                print(f"🌐 Public IP: {self.public_ip}", flush=True)
+        except:
+            pass
+        
         print("✅ [angel_api] __init__ COMPLETE", flush=True)
 
     def login(self):
@@ -141,68 +159,26 @@ class AngelAPI:
         if to_date is None:
             to_date = datetime.now().strftime("%Y-%m-%d")
         
-        # ========== SDK getCandleData with a single dict ==========
-        if hasattr(self.obj, 'getCandleData'):
-            historic_params = {
-                "exchange": exchange,
-                "symboltoken": token,
-                "interval": interval,
-                "fromdate": from_date,
-                "todate": to_date
-            }
-            for attempt in range(max_retries):
-                try:
-                    print(f"📊 {symbol} (token={token}) via SDK...", flush=True)
-                    # Pass the dict as a single positional argument
-                    data = self.obj.getCandleData(historic_params)
-                    if data and 'data' in data:
-                        df = pd.DataFrame(data['data'])
-                        if not df.empty:
-                            df['datetime'] = pd.to_datetime(df['datetime'])
-                            df.set_index('datetime', inplace=True)
-                            rename_map = {
-                                'open': 'open', 'high': 'high', 
-                                'low': 'low', 'close': 'close', 
-                                'volume': 'volume'
-                            }
-                            rename_existing = {k: v for k, v in rename_map.items() if k in df.columns}
-                            if rename_existing:
-                                df.rename(columns=rename_existing, inplace=True)
-                            print(f"✅ {symbol}: {len(df)} rows (SDK)", flush=True)
-                            return df
-                        else:
-                            print(f"⚠️ {symbol}: Empty data", flush=True)
-                            return pd.DataFrame()
-                    else:
-                        print(f"⚠️ {symbol}: SDK returned no data", flush=True)
-                        return pd.DataFrame()
-                except Exception as e:
-                    error_msg = str(e).lower()
-                    if 'rate' in error_msg or 'access' in error_msg:
-                        print(f"⚠️ Rate limit, retry {attempt+1}/{max_retries}...", flush=True)
-                        time.sleep(1 + attempt * 0.5)
-                        continue
-                    else:
-                        print(f"❌ SDK error for {symbol}: {e}", flush=True)
-                        # If SDK fails, fallback to REST (we'll try once)
-                        break
-        
-        # ========== REST fallback (if SDK fails) ==========
-        print(f"⚠️ SDK failed, using REST fallback for {symbol}", flush=True)
+        # =========================================================
+        # DIRECT REST CALL (NO SDK)
+        # =========================================================
         url = "https://apiconnect.angelone.in/rest/secure/angelbroking/historical/v1/getCandleData"
+        
+        # Prepare headers
         headers = {
             "Authorization": f"Bearer {self.auth_token}",
-            "Content-Type": "application/json",
-            "Accept": "application/json",
             "X-PrivateKey": self.api_key,
-            "X-SourceID": "WEB",
-            "X-ClientLocalIP": "127.0.0.1",
-            "X-ClientPublicIP": "127.0.0.1",
-            "X-MACAddress": "00:00:00:00:00:00",
-            "X-UserType": "USER",
             "X-ClientCode": self.client_id,
-            "X-FeedToken": self.feed_token or ""
+            "X-FeedToken": self.feed_token or "",
+            "X-UserType": "USER",
+            "X-SourceID": "WEB",
+            "X-ClientLocalIP": self.public_ip,
+            "X-ClientPublicIP": self.public_ip,
+            "X-MACAddress": "00:00:00:00:00:00",
+            "Content-Type": "application/json",
+            "Accept": "application/json"
         }
+        
         payload = {
             "exchange": exchange,
             "symboltoken": token,
@@ -210,9 +186,21 @@ class AngelAPI:
             "fromdate": from_date,
             "todate": to_date
         }
-        for attempt in range(1):  # only one attempt for REST fallback
+        
+        for attempt in range(max_retries):
             try:
-                resp = requests.post(url, headers=headers, json=payload, timeout=15)
+                print(f"📊 {symbol} (token={token})...", flush=True)
+                resp = self.session.post(url, headers=headers, json=payload, timeout=15)
+                
+                # ============ FULL DEBUG ============
+                print(f"    Status: {resp.status_code}", flush=True)
+                # Print first 200 chars of response
+                resp_text = resp.text[:200] if resp.text else "(empty)"
+                print(f"    Response: {resp_text}", flush=True)
+                # Print important headers
+                print(f"    Auth Header: {headers['Authorization'][:30]}...", flush=True)
+                # ====================================
+                
                 if resp.status_code == 200:
                     data = resp.json()
                     if data.get('status') and 'data' in data:
@@ -228,20 +216,32 @@ class AngelAPI:
                             rename_existing = {k: v for k, v in rename_map.items() if k in df.columns}
                             if rename_existing:
                                 df.rename(columns=rename_existing, inplace=True)
-                            print(f"✅ {symbol}: {len(df)} rows (REST)", flush=True)
+                            print(f"✅ {symbol}: {len(df)} rows", flush=True)
                             return df
                         else:
-                            print(f"⚠️ {symbol}: Empty data (REST)", flush=True)
+                            print(f"⚠️ {symbol}: Empty data", flush=True)
                             return pd.DataFrame()
                     else:
                         print(f"⚠️ {symbol}: API error - {data.get('message', 'Unknown')}", flush=True)
                         return pd.DataFrame()
+                elif resp.status_code == 429:
+                    print(f"⚠️ Rate limit, retry {attempt+1}/{max_retries}...", flush=True)
+                    time.sleep(2 + attempt * 2)
+                    continue
+                elif resp.status_code == 401:
+                    print("⚠️ Token expired (401), re-logging...", flush=True)
+                    self.is_login = False
+                    self.login()
+                    headers["Authorization"] = f"Bearer {self.auth_token}"
+                    continue
                 else:
-                    print(f"⚠️ {symbol}: HTTP {resp.status_code}", flush=True)
+                    print(f"❌ {symbol}: HTTP {resp.status_code}", flush=True)
                     return pd.DataFrame()
             except Exception as e:
                 print(f"❌ {symbol}: {str(e)[:80]}", flush=True)
-                return pd.DataFrame()
+                if attempt == max_retries - 1:
+                    return pd.DataFrame()
+                time.sleep(1)
         return pd.DataFrame()
 
     def logout(self):
