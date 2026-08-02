@@ -30,9 +30,14 @@ class AngelAPI:
         self.feed_token = None
         self.token_map = {}
 
+        self.is_login = False
+
         self.login()
 
     def login(self):
+        if self.is_login:
+            return True
+
         totp = pyotp.TOTP(self.totp_secret).now()
         print(f"🔑 TOTP: {totp}")
 
@@ -49,11 +54,14 @@ class AngelAPI:
         self.refresh_token = data["data"]["refreshToken"]
         self.feed_token = self.smart.getfeedToken()
 
+        self.is_login = True
+
         print("✅ Login Successful")
         print(f"🔑 JWT Token: {self.jwt_token[:20]}... (length {len(self.jwt_token)})")
         print(f"🔑 Feed Token: {self.feed_token[:20]}...")
 
         self.build_token_map()
+        return True
 
     def build_token_map(self):
         print("📥 Downloading Angel Scrip Master...")
@@ -62,17 +70,38 @@ class AngelAPI:
 
         data = requests.get(url, timeout=30).json()
 
+        # ========== 3 Dictionaries ==========
         self.token_map = {}
+        self.cash_token_map = {}
+        self.futures_token_map = {}
+        # ===================================
 
         for row in data:
+            # ========== NSE Cash ==========
             if (
                 row.get("exch_seg") == "NSE"
                 and row.get("symbol")
             ):
                 symbol = row["symbol"].replace("-EQ", "").upper()
+                # ========== FIX: store in BOTH maps ==========
                 self.token_map[symbol] = str(row["token"])
+                self.cash_token_map[symbol] = str(row["token"])  # <-- added this
+                # ==============================================
 
+            # ========== NFO Futures ==========
+            if (
+                row.get("exch_seg") == "NFO"
+                and row.get("instrumenttype") == "FUTSTK"
+            ):
+                self.futures_token_map[row["symbol"].upper()] = {
+                    "token": str(row["token"]),
+                    "expiry": row["expiry"]
+                }
+
+        # ========== Print counts ==========
         print(f"✅ Built token map: {len(self.token_map)} symbols")
+        print(f"✅ Cash Tokens: {len(self.cash_token_map)}")
+        print(f"✅ Futures Tokens: {len(self.futures_token_map)}")
 
     def get_token(self, symbol):
         symbol = symbol.replace(".NS", "").upper()
@@ -151,6 +180,7 @@ class AngelAPI:
     def logout(self):
         try:
             self.smart.logout()
+            self.is_login = False
             print("✅ Logged out")
         except:
             pass
