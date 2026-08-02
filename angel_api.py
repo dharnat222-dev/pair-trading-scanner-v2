@@ -29,6 +29,8 @@ class AngelAPI:
         self.refresh_token = None
         self.feed_token = None
         self.token_map = {}
+        self.cash_token_map = {}
+        self.futures_token_map = {}
 
         self.is_login = False
 
@@ -70,25 +72,21 @@ class AngelAPI:
 
         data = requests.get(url, timeout=30).json()
 
-        # ========== 3 Dictionaries ==========
         self.token_map = {}
         self.cash_token_map = {}
         self.futures_token_map = {}
-        # ===================================
 
         for row in data:
-            # ========== NSE Cash ==========
+            # NSE Cash
             if (
                 row.get("exch_seg") == "NSE"
                 and row.get("symbol")
             ):
                 symbol = row["symbol"].replace("-EQ", "").upper()
-                # ========== FIX: store in BOTH maps ==========
                 self.token_map[symbol] = str(row["token"])
-                self.cash_token_map[symbol] = str(row["token"])  # <-- added this
-                # ==============================================
+                self.cash_token_map[symbol] = str(row["token"])
 
-            # ========== NFO Futures ==========
+            # NFO Futures
             if (
                 row.get("exch_seg") == "NFO"
                 and row.get("instrumenttype") == "FUTSTK"
@@ -98,7 +96,6 @@ class AngelAPI:
                     "expiry": row["expiry"]
                 }
 
-        # ========== Print counts ==========
         print(f"✅ Built token map: {len(self.token_map)} symbols")
         print(f"✅ Cash Tokens: {len(self.cash_token_map)}")
         print(f"✅ Futures Tokens: {len(self.futures_token_map)}")
@@ -106,6 +103,37 @@ class AngelAPI:
     def get_token(self, symbol):
         symbol = symbol.replace(".NS", "").upper()
         return self.token_map.get(symbol)
+
+    # ========== NEW FUNCTION ==========
+    def get_current_futures(self, symbol):
+        symbol = symbol.replace(".NS", "").upper()
+
+        matches = []
+
+        for sym, data in self.futures_token_map.items():
+            if sym.startswith(symbol):
+                try:
+                    expiry = datetime.strptime(data["expiry"], "%d%b%Y")
+                    if expiry >= datetime.now():
+                        matches.append((expiry, sym, data["token"]))
+                except:
+                    pass
+
+        if not matches:
+            return None
+
+        matches.sort(key=lambda x: x[0])
+
+        expiry, fut_symbol, token = matches[0]
+
+        print(f"✅ Current Future: {fut_symbol} ({expiry.date()})")
+
+        return {
+            "symbol": fut_symbol,
+            "token": token,
+            "expiry": expiry
+        }
+    # ==================================
 
     def get_headers(self):
         return {
@@ -186,10 +214,8 @@ class AngelAPI:
             pass
 
 
+# ========== TEST CODE ==========
 if __name__ == "__main__":
     api = AngelAPI()
-    df = api.get_historical_data("RELIANCE")
-    if df is not None:
-        print(df.tail())
-    else:
-        print("❌ No data received")
+    print(api.get_current_futures("SBIN"))
+# =================================
