@@ -149,7 +149,7 @@ class AngelAPI:
         interval="ONE_DAY",
         days=365
     ):
-        # ========== NEW: Try Futures first ==========
+        # Try Futures first
         future = self.get_current_futures(symbol)
 
         if future:
@@ -163,14 +163,13 @@ class AngelAPI:
         if not token:
             print(f"⚠️ {symbol}: Token not found")
             return None
-        # =============================================
 
         try:
             to_date = datetime.now()
             from_date = to_date - timedelta(days=days)
 
             params = {
-                "exchange": exchange,  # <-- NFO or NSE
+                "exchange": exchange,
                 "symboltoken": token,
                 "interval": interval,
                 "fromdate": from_date.strftime("%Y-%m-%d 09:15"),
@@ -206,6 +205,10 @@ class AngelAPI:
             for col in ["open", "high", "low", "close", "volume"]:
                 df[col] = pd.to_numeric(df[col])
 
+            # ========== DATE RANGE VERIFICATION ==========
+            print(f"📅 {symbol}: {df.index.min().date()} --> {df.index.max().date()}")
+            # ==============================================
+
             print(f"✅ {symbol}: {len(df)} candles")
             return df
 
@@ -222,7 +225,6 @@ class AngelAPI:
             pass
 
 
-# ========== TEST CODE ==========
 if __name__ == "__main__":
     api = AngelAPI()
     df = api.get_historical_data("SBIN")
