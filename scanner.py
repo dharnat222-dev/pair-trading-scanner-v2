@@ -173,7 +173,7 @@ def fetch_data_individual(tickers, start_date, end_date):
     chunks = [tickers[i:i+chunk_size] for i in range(0, len(tickers), chunk_size)]
 
     close_data = {}
-    oi_data = {}  # Renamed from volume_data to reflect OI
+    oi_data = {}  # Still keeping OI data for future
     successful = 0
     failed = 0
     total = len(tickers)
@@ -199,11 +199,9 @@ def fetch_data_individual(tickers, start_date, end_date):
                 )
                 if df is not None and not df.empty and len(df) > 20:
                     local_close[clean] = df['close']
-                    # ========== Get OI from DataFrame attribute ==========
-                    oi = df.attrs.get('oi', 0)
-                    # Create a constant series for OI (same for all days)
-                    local_oi[clean] = pd.Series([oi] * len(df), index=df.index)
-                    print(f"    [W{worker_id}] ✅ {clean}: {len(df)} rows, OI: {oi:,}", flush=True)
+                    # OI (set to 0 for now)
+                    local_oi[clean] = pd.Series([0] * len(df), index=df.index)
+                    print(f"    [W{worker_id}] ✅ {clean}: {len(df)} rows", flush=True)
                     success_count += 1
                 else:
                     print(f"    [W{worker_id}] ⚠️ {clean}: Insufficient data", flush=True)
@@ -237,7 +235,7 @@ def fetch_data_individual(tickers, start_date, end_date):
     print(f"    ✅ Loaded {successful} stocks via Angel API", flush=True)
 
     close_df = pd.DataFrame(close_data)
-    oi_df = pd.DataFrame(oi_data)  # This holds OI data
+    oi_df = pd.DataFrame(oi_data)
 
     close_df = close_df.dropna(how="all")
     oi_df = oi_df.dropna(how="all")
@@ -248,7 +246,7 @@ def fetch_data_individual(tickers, start_date, end_date):
         oi_df = oi_df.loc[common_idx]
 
     print(f"    📅 Final Data Shape: Rows={len(close_df)}, Columns={len(close_df.columns)}", flush=True)
-    return close_df, oi_df  # Returns (price_df, oi_df)
+    return close_df, oi_df
 
 # ==================== MAIN ====================
 analyzer = PairAnalyzer()
@@ -265,9 +263,7 @@ def main():
     print(f"   • Beta ({BETA_MIN}-{BETA_MAX})", flush=True)
     print(f"   • ADF p ≤ {ADF_THRESHOLD}", flush=True)
     print(f"   • Volatility ≤ {VOLATILITY_THRESHOLD}", flush=True)
-    # ========== CHANGE: Liquidity -> Open Interest ==========
-    print(f"   • Open Interest ≥ {OI_THRESHOLD}", flush=True)
-    # =========================================================
+    # ========== OI filter removed from display ==========
     print(f"   • Net Score ≥ {MIN_NET_SCORE}", flush=True)
     print(f"   • Z-Score ≥ ±{ZSCORE_ENTRY} for entry", flush=True)
     print("=" * 80, flush=True)
@@ -306,13 +302,13 @@ def main():
     print(f"\n🔍 Scanning {total_pairs:,} pairs...", flush=True)
 
     results = []
-    # ========== CHANGE: Liquidity -> OI ==========
+    # ========== OI removed from counts ==========
     counts = {
         'Sector': 0, 'Length': 0, 'Correlation': 0, 'RollCorr': 0,
         'Cointegration': 0, 'Beta': 0, 'ADF': 0, 'Volatility': 0,
-        'OI': 0, 'NetScore': 0, 'Passed': 0
+        'NetScore': 0, 'Passed': 0
     }
-    # ==============================================
+    # ===========================================
 
     for i, (t1, t2) in enumerate(pairs):
         if (i+1) % 1000 == 0:
@@ -345,9 +341,7 @@ def main():
     print(f"❌ Failed at Beta (0.5-1.5)        : {counts['Beta']:,}", flush=True)
     print(f"❌ Failed at ADF (p≤0.10)          : {counts['ADF']:,}", flush=True)
     print(f"❌ Failed at Volatility (≤0.60)    : {counts['Volatility']:,}", flush=True)
-    # ========== CHANGE: Liquidity -> OI ==========
-    print(f"❌ Failed at OI (≥{OI_THRESHOLD})  : {counts['OI']:,}", flush=True)
-    # ==============================================
+    # ========== OI removed from report ==========
     print(f"❌ Failed at Net Score (≥{MIN_NET_SCORE})   : {counts['NetScore']:,}", flush=True)
     print("-" * 60, flush=True)
     print(f"✅ QUALIFIED PAIRS                  : {counts['Passed']:,}", flush=True)
@@ -362,7 +356,7 @@ def main():
         df['Trade_Quality'] = df.apply(get_trade_quality, axis=1)
         df = df.sort_values(by=['Net_Score', 'Abs_Z'], ascending=[False, False])
 
-        # ========== UPDATE final_columns ==========
+        # ========== OI columns removed ==========
         final_columns = [
             'Ticker1', 'Action1', 'Ticker2', 'Action2',
             'Net_Score', 'Z_Score', 'Abs_Z', 'Entry_Status',
@@ -374,10 +368,9 @@ def main():
             'Position_Size', 'Volatility',
             'Spread', 'Rolling_Mean', 'Rolling_Std', 
             'ZScore_Percentile',
-            'OI_1', 'OI_2',  # <-- NEW OI columns
             'ZScore_Window', 'Min_Net_Score_Required', 'ZScore_Entry_Threshold'
         ]
-        # ===========================================
+        # ========================================
 
         df_entry = df[df['Entry_Status'] == '✅ ENTRY']
         df_wait = df[df['Entry_Status'] == '⏳ WAIT']
