@@ -13,7 +13,9 @@ except ImportError:
         return "UNKNOWN"
 
 # ==================== CONFIGURATION ====================
-MIN_DATA_POINTS = 40
+# ========== CHANGE 1: MIN_DATA_POINTS 40 -> 30 ==========
+MIN_DATA_POINTS = 30
+# =========================================================
 CORRELATION_THRESHOLD = 0.55
 COINTEGRATION_THRESHOLD = 0.15
 BETA_MIN = 0.5
@@ -23,7 +25,7 @@ VOLATILITY_THRESHOLD = 0.60
 LIQUIDITY_THRESHOLD = 50000
 MIN_NET_SCORE = 3
 ZSCORE_ENTRY = 2.0
-ZSCORE_WINDOW = 30
+ZSCORE_WINDOW = 30  # Max window (used as upper limit)
 
 # ==================== STATIC F&O STOCKS (208 UNIQUE) ====================
 STATIC_FNO_STOCKS = [
@@ -274,24 +276,36 @@ class PairAnalyzer:
             s1_clean = s1[mask]
             s2_clean = s2[mask]
 
+            # ========== CHANGE 2: MIN_DATA_POINTS = 30 (already set above) ==========
             if len(s1_clean) < self.min_data_points:
                 return None, "Length"
 
             length = len(s1_clean)
+            
+            # =========================================================
+            # DYNAMIC ROLLING WINDOW (New logic)
+            # =========================================================
+            # If we have 46 days -> window = min(30, max(20, 23)) = 23
+            # If we have 245 days -> window = min(30, max(20, 122)) = 30
+            rolling_window = min(self.zscore_window, max(20, length // 2))
+            # =========================================================
+
             corr = np.corrcoef(s1_clean, s2_clean)[0, 1]
             if abs(corr) < self.correlation_threshold:
                 return None, "Correlation"
 
-            if length > self.zscore_window:
+            # ========== Use dynamic rolling_window ==========
+            if length > rolling_window:
                 s1_series = close_prices[ticker1]
                 s2_series = close_prices[ticker2]
-                roll_corr = s1_series.rolling(self.zscore_window).corr(s2_series)
+                roll_corr = s1_series.rolling(rolling_window).corr(s2_series)
                 last_roll_corr = roll_corr.iloc[-1] if not pd.isna(roll_corr.iloc[-1]) else 0.5
                 if last_roll_corr < 0.50:
                     return None, "RollCorr"
                 rolling_corr = last_roll_corr
             else:
                 rolling_corr = corr
+            # =================================================
 
             try:
                 coint_t, p_value, _ = coint(s1_clean, s2_clean)
@@ -371,7 +385,7 @@ class PairAnalyzer:
                 'Avg_Volume_1': vol1 if 'vol1' in locals() else 1000000,
                 'Avg_Volume_2': vol2 if 'vol2' in locals() else 1000000,
                 'Data_Points': length,
-                'ZScore_Window': self.zscore_window,
+                'ZScore_Window': rolling_window,  # <-- Now dynamic!
                 'ZScore_Entry_Threshold': self.zscore_entry,
                 'Min_Net_Score_Required': self.min_net_score
             }
