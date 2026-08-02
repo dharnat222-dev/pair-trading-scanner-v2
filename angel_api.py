@@ -31,7 +31,6 @@ class AngelAPI:
         self.token_map = {}
         self.cash_token_map = {}
         self.futures_token_map = {}
-        self.futures_oi_map = {}
 
         self.is_login = False
 
@@ -71,12 +70,27 @@ class AngelAPI:
 
         url = "https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json"
 
-        data = requests.get(url, timeout=30).json()
+        # ========== DEBUG: Check response status and text ==========
+        response = requests.get(url, timeout=30)
+        print(f"Status Code: {response.status_code}")
+        
+        if response.status_code != 200:
+            print("❌ Failed to download Scrip Master. Response text (first 500 chars):")
+            print(response.text[:500])
+            raise Exception(f"Scrip Master download failed with status {response.status_code}")
+
+        try:
+            data = response.json()
+        except Exception as e:
+            print(f"❌ JSON parse error: {e}")
+            print("Response text (first 500 chars):")
+            print(response.text[:500])
+            raise
+        # ===========================================================
 
         self.token_map = {}
         self.cash_token_map = {}
         self.futures_token_map = {}
-        self.futures_oi_map = {}
 
         for row in data:
             # NSE Cash
@@ -228,17 +242,13 @@ class AngelAPI:
 # ==================== DEBUG MODE =============================
 # ============================================================
 if __name__ == "__main__":
-    # ========== ONLY PRINT FUNCTIONS LIST ==========
     api = AngelAPI()
     
     print("\n" + "="*80)
     print("🔍 SMART CONNECT - AVAILABLE METHODS")
     print("="*80)
     
-    # Get all methods and attributes (public ones)
     methods = [m for m in dir(api.smart) if not m.startswith("_")]
-    
-    # Print them nicely
     for i, method in enumerate(methods, 1):
         print(f"  {i:2d}. {method}")
     
@@ -246,5 +256,4 @@ if __name__ == "__main__":
     print(f"Total: {len(methods)} methods/attributes")
     print("="*80 + "\n")
     
-    print("✅ Done. Copy this list and send to me.")
-    # ================================================
+    print("✅ Done. Check the log for Status Code and Response text.")
