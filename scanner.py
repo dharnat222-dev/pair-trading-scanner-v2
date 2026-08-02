@@ -127,7 +127,6 @@ def send_telegram_alert(pairs_df, alert_type="ENTRY"):
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
     payload = {'chat_id': TELEGRAM_CHAT_ID, 'text': message, 'parse_mode': 'Markdown'}
 
-    # ========== FIXED: Indentation – now inside the function ==========
     response = requests.post(url, data=payload, timeout=10)
 
     print(f"Status Code: {response.status_code}", flush=True)
@@ -174,7 +173,7 @@ def fetch_data_individual(tickers, start_date, end_date):
     chunks = [tickers[i:i+chunk_size] for i in range(0, len(tickers), chunk_size)]
 
     close_data = {}
-    volume_data = {}
+    oi_data = {}  # Renamed from volume_data to reflect OI
     successful = 0
     failed = 0
     total = len(tickers)
@@ -184,7 +183,7 @@ def fetch_data_individual(tickers, start_date, end_date):
         api = AngelAPI()
 
         local_close = {}
-        local_volume = {}
+        local_oi = {}
         success_count = 0
         fail_count = 0
 
@@ -200,8 +199,11 @@ def fetch_data_individual(tickers, start_date, end_date):
                 )
                 if df is not None and not df.empty and len(df) > 20:
                     local_close[clean] = df['close']
-                    local_volume[clean] = df['volume'] if 'volume' in df.columns else pd.Series([1000000] * len(df), index=df.index)
-                    print(f"    [W{worker_id}] ✅ {clean}: {len(df)} rows", flush=True)
+                    # ========== Get OI from DataFrame attribute ==========
+                    oi = df.attrs.get('oi', 0)
+                    # Create a constant series for OI (same for all days)
+                    local_oi[clean] = pd.Series([oi] * len(df), index=df.index)
+                    print(f"    [W{worker_id}] ✅ {clean}: {len(df)} rows, OI: {oi:,}", flush=True)
                     success_count += 1
                 else:
                     print(f"    [W{worker_id}] ⚠️ {clean}: Insufficient data", flush=True)
@@ -210,16 +212,16 @@ def fetch_data_individual(tickers, start_date, end_date):
                 print(f"    [W{worker_id}] ❌ {clean}: {str(e)[:50]}", flush=True)
                 fail_count += 1
 
-        return local_close, local_volume, success_count, fail_count
+        return local_close, local_oi, success_count, fail_count
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
         futures = [executor.submit(fetch_chunk, chunk, i) for i, chunk in enumerate(chunks)]
 
         for future in concurrent.futures.as_completed(futures):
             try:
-                close_chunk, volume_chunk, succ, fail = future.result(timeout=120)
+                close_chunk, oi_chunk, succ, fail = future.result(timeout=120)
                 close_data.update(close_chunk)
-                volume_data.update(volume_chunk)
+                oi_data.update(oi_chunk)
                 successful += succ
                 failed += fail
             except Exception as e:
@@ -235,17 +237,18 @@ def fetch_data_individual(tickers, start_date, end_date):
     print(f"    ✅ Loaded {successful} stocks via Angel API", flush=True)
 
     close_df = pd.DataFrame(close_data)
-    volume_df = pd.DataFrame(volume_data)
-    close_df = close_df.dropna(how="all")
-    volume_df = volume_df.dropna(how="all")
+    oi_df = pd.DataFrame(oi_data)  # This holds OI data
 
-    common_idx = close_df.index.intersection(volume_df.index)
+    close_df = close_df.dropna(how="all")
+    oi_df = oi_df.dropna(how="all")
+
+    common_idx = close_df.index.intersection(oi_df.index)
     if len(common_idx) > 0:
         close_df = close_df.loc[common_idx]
-        volume_df = volume_df.loc[common_idx]
+        oi_df = oi_df.loc[common_idx]
 
     print(f"    📅 Final Data Shape: Rows={len(close_df)}, Columns={len(close_df.columns)}", flush=True)
-    return close_df, volume_df
+    return close_df, oi_df  # Returns (price_df, oi_df)
 
 # ==================== MAIN ====================
 analyzer = PairAnalyzer()
@@ -262,13 +265,15 @@ def main():
     print(f"   • Beta ({BETA_MIN}-{BETA_MAX})", flush=True)
     print(f"   • ADF p ≤ {ADF_THRESHOLD}", flush=True)
     print(f"   • Volatility ≤ {VOLATILITY_THRESHOLD}", flush=True)
-    print(f"   • Liquidity ≥ {LIQUIDITY_THRESHOLD}", flush=True)
+    # ========== CHANGE: Liquidity -> Open Interest ==========
+    print(f"   • Open Interest ≥ {OI_THRESHOLD}", flush=True)
+    # =========================================================
     print(f"   • Net Score ≥ {MIN_NET_SCORE}", flush=True)
     print(f"   • Z-Score ≥ ±{ZSCORE_ENTRY} for entry", flush=True)
     print("=" * 80, flush=True)
 
     print(f"\n📥 Fetching Futures data...", flush=True)
-    close_prices, volume_data = fetch_data_individual(TICKERS, START_DATE, END_DATE)
+    close_prices, oi_data = fetch_data_individual(TICKERS, START_DATE, END_DATE)
 
     if close_prices.empty:
         print("❌ No data available", flush=True)
@@ -301,17 +306,19 @@ def main():
     print(f"\n🔍 Scanning {total_pairs:,} pairs...", flush=True)
 
     results = []
+    # ========== CHANGE: Liquidity -> OI ==========
     counts = {
         'Sector': 0, 'Length': 0, 'Correlation': 0, 'RollCorr': 0,
         'Cointegration': 0, 'Beta': 0, 'ADF': 0, 'Volatility': 0,
-        'Liquidity': 0, 'NetScore': 0, 'Passed': 0
+        'OI': 0, 'NetScore': 0, 'Passed': 0
     }
+    # ==============================================
 
     for i, (t1, t2) in enumerate(pairs):
         if (i+1) % 1000 == 0:
             print(f"    Processing pair {i+1}/{total_pairs}...", flush=True)
 
-        result, stage = analyzer.analyze_pair(t1, t2, close_prices, volume_data)
+        result, stage = analyzer.analyze_pair(t1, t2, close_prices, oi_data)
 
         if result is not None:
             results.append(result)
@@ -321,7 +328,7 @@ def main():
                 counts[stage] += 1
             elif stage == 'Sector':
                 counts['Sector'] += 1
-            elif stage in ['Length', 'Correlation', 'RollCorr', 'Cointegration', 'Beta', 'ADF', 'Volatility', 'Liquidity', 'NetScore']:
+            elif stage in ['Length', 'Correlation', 'RollCorr', 'Cointegration', 'Beta', 'ADF', 'Volatility', 'NetScore']:
                 counts[stage] += 1
             else:
                 counts['Length'] += 1
@@ -338,7 +345,9 @@ def main():
     print(f"❌ Failed at Beta (0.5-1.5)        : {counts['Beta']:,}", flush=True)
     print(f"❌ Failed at ADF (p≤0.10)          : {counts['ADF']:,}", flush=True)
     print(f"❌ Failed at Volatility (≤0.60)    : {counts['Volatility']:,}", flush=True)
-    print(f"❌ Failed at Liquidity (≥50k)      : {counts['Liquidity']:,}", flush=True)
+    # ========== CHANGE: Liquidity -> OI ==========
+    print(f"❌ Failed at OI (≥{OI_THRESHOLD})  : {counts['OI']:,}", flush=True)
+    # ==============================================
     print(f"❌ Failed at Net Score (≥{MIN_NET_SCORE})   : {counts['NetScore']:,}", flush=True)
     print("-" * 60, flush=True)
     print(f"✅ QUALIFIED PAIRS                  : {counts['Passed']:,}", flush=True)
@@ -353,6 +362,7 @@ def main():
         df['Trade_Quality'] = df.apply(get_trade_quality, axis=1)
         df = df.sort_values(by=['Net_Score', 'Abs_Z'], ascending=[False, False])
 
+        # ========== UPDATE final_columns ==========
         final_columns = [
             'Ticker1', 'Action1', 'Ticker2', 'Action2',
             'Net_Score', 'Z_Score', 'Abs_Z', 'Entry_Status',
@@ -361,12 +371,13 @@ def main():
             'Hurst', 'CADF_Confidence', 'Correlation',
             'Rolling_Correlation', 'Cointegration_PValue', 
             'ADF_Statistic', 'ADF_PValue', 'Beta', 'Half_Life',
-            'Position_Size',  'Volatility',
+            'Position_Size', 'Volatility',
             'Spread', 'Rolling_Mean', 'Rolling_Std', 
             'ZScore_Percentile',
-            'Avg_Volume_1', 'Avg_Volume_2',
+            'OI_1', 'OI_2',  # <-- NEW OI columns
             'ZScore_Window', 'Min_Net_Score_Required', 'ZScore_Entry_Threshold'
         ]
+        # ===========================================
 
         df_entry = df[df['Entry_Status'] == '✅ ENTRY']
         df_wait = df[df['Entry_Status'] == '⏳ WAIT']
