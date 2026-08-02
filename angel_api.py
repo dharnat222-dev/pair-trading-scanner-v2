@@ -97,9 +97,12 @@ class AngelAPI:
                     "token": str(row["token"]),
                     "expiry": row["expiry"]
                 }
-                # Store OI if available (though master file rarely has it, but keeping it)
-                if "oi" in row:
-                    self.futures_oi_map[row["symbol"].upper()] = row["oi"]
+                # ========== THIS WILL ALWAYS BE 0 (static master) ==========
+                # OI is NOT available in Scrip Master; keeping it for now,
+                # but will be removed after we find the correct Market Data API
+                if "openinterest" in row:
+                    self.futures_oi_map[row["symbol"].upper()] = row["openinterest"]
+                # ===========================================================
 
         print(f"✅ Built token map: {len(self.token_map)} symbols")
         print(f"✅ Cash Tokens: {len(self.cash_token_map)}")
@@ -132,7 +135,7 @@ class AngelAPI:
         expiry, fut_symbol, token, oi = matches[0]
 
         print(f"✅ Current Future: {fut_symbol} ({expiry.date()})")
-        print(f"📊 Open Interest (from master): {oi:,}")
+        print(f"📊 Open Interest (from master): {oi:,}")  # <-- This will be 0
 
         return {
             "symbol": fut_symbol,
@@ -239,16 +242,15 @@ class AngelAPI:
 if __name__ == "__main__":
     api = AngelAPI()
     
-    # ========== NEW DEBUG LINE: Print all SmartConnect methods ==========
+    # ========== DEBUG: Print all SmartConnect methods ==========
     print("\n" + "="*60)
     print("🔍 Available SmartConnect Methods:")
     print("="*60)
-    # Print all methods and attributes of the smart object
     for item in dir(api.smart):
-        if not item.startswith("_"):  # Skip private/internal methods
+        if not item.startswith("_"):
             print(f"  - {item}")
     print("="*60 + "\n")
-    # ====================================================================
+    # ===========================================================
 
     # Test historical data for SBIN
     df = api.get_historical_data("SBIN")
