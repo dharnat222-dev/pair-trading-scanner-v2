@@ -20,10 +20,13 @@ BETA_MIN = 0.5
 BETA_MAX = 1.5
 ADF_THRESHOLD = 0.10
 VOLATILITY_THRESHOLD = 0.60
-LIQUIDITY_THRESHOLD = 50000
 MIN_NET_SCORE = 3
 ZSCORE_ENTRY = 2.0
 ZSCORE_WINDOW = 30
+
+# ========== NEW: OI Threshold (instead of Volume) ==========
+OI_THRESHOLD = 10000  # Minimum Open Interest required
+# ===========================================================
 
 # ==================== STATIC F&O STOCKS (208 UNIQUE) ====================
 STATIC_FNO_STOCKS = [
@@ -250,10 +253,10 @@ class PairAnalyzer:
         self.beta_max = BETA_MAX
         self.adf_threshold = ADF_THRESHOLD
         self.volatility_threshold = VOLATILITY_THRESHOLD
-        self.liquidity_threshold = LIQUIDITY_THRESHOLD
         self.min_net_score = MIN_NET_SCORE
         self.zscore_entry = ZSCORE_ENTRY
         self.zscore_window = ZSCORE_WINDOW
+        self.oi_threshold = OI_THRESHOLD  # <-- NEW
 
     def _get_sector(self, ticker):
         try:
@@ -319,20 +322,24 @@ class PairAnalyzer:
             if spread_vol > self.volatility_threshold:
                 return None, "Volatility"
 
-            # ========== VOLUME DEBUG PRINT ==========
+            # ========== REMOVED: Volume Filter ==========
+            # No more volume filter
+            # ===========================================
+
+            # ========== NEW: OI Filter ==========
+            # OI data will be passed via volume_data (which now contains OI)
+            oi1 = 0
+            oi2 = 0
             if ticker1 in volume_data.columns and ticker2 in volume_data.columns:
-                vol1 = volume_data[ticker1].mean()
-                vol2 = volume_data[ticker2].mean()
-                avg_volume = (vol1 + vol2) / 2
+                oi1 = volume_data[ticker1].mean()
+                oi2 = volume_data[ticker2].mean()
+                
+                print(f"📊 {ticker1} OI: {oi1:.0f}")
+                print(f"📊 {ticker2} OI: {oi2:.0f}")
 
-                # ========== NEW: Print actual volumes ==========
-                print(f"📊 {ticker1} Volume: {vol1:.0f}")
-                print(f"📊 {ticker2} Volume: {vol2:.0f}")
-                # ===============================================
-
-                if avg_volume < self.liquidity_threshold:
-                    return None, "Liquidity"
-            # ====================================================
+                if oi1 < self.oi_threshold or oi2 < self.oi_threshold:
+                    return None, "OI"
+            # =====================================
 
             spread_mean = np.mean(spread)
             spread_std = np.std(spread)
@@ -378,8 +385,8 @@ class PairAnalyzer:
                 'Hurst_Score': 60,
                 'CADF_Confidence': 1 - adf_p,
                 'CADF_Score': min(100, (1 - adf_p) * 100),
-                'Avg_Volume_1': vol1 if 'vol1' in locals() else 1000000,
-                'Avg_Volume_2': vol2 if 'vol2' in locals() else 1000000,
+                'OI_1': oi1,  # <-- NEW
+                'OI_2': oi2,  # <-- NEW
                 'Data_Points': length,
                 'ZScore_Window': rolling_window,
                 'ZScore_Entry_Threshold': self.zscore_entry,
@@ -485,7 +492,7 @@ def get_fno_stocks_from_nse():
         from io import StringIO
         url = "https://archives.nseindia.com/content/fo/fo_mktlots.csv"
         print("📥 Fetching NSE F&O list...", flush=True)
-        response = requests.get(url, timeout=10)  # ⏰ 10 sec timeout
+        response = requests.get(url, timeout=10)
         response.raise_for_status()
         df = pd.read_csv(StringIO(response.text))
         symbols = df['SYMBOL'].tolist()
