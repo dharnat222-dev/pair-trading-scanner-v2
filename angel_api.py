@@ -104,7 +104,6 @@ class AngelAPI:
         symbol = symbol.replace(".NS", "").upper()
         return self.token_map.get(symbol)
 
-    # ========== NEW FUNCTION ==========
     def get_current_futures(self, symbol):
         symbol = symbol.replace(".NS", "").upper()
 
@@ -133,7 +132,6 @@ class AngelAPI:
             "token": token,
             "expiry": expiry
         }
-    # ==================================
 
     def get_headers(self):
         return {
@@ -151,18 +149,28 @@ class AngelAPI:
         interval="ONE_DAY",
         days=365
     ):
-        token = self.get_token(symbol)
+        # ========== NEW: Try Futures first ==========
+        future = self.get_current_futures(symbol)
+
+        if future:
+            token = future["token"]
+            exchange = "NFO"
+            print(f"🚀 Using FUTURE: {future['symbol']}")
+        else:
+            token = self.get_token(symbol)
+            exchange = "NSE"
 
         if not token:
             print(f"⚠️ {symbol}: Token not found")
             return None
+        # =============================================
 
         try:
             to_date = datetime.now()
             from_date = to_date - timedelta(days=days)
 
             params = {
-                "exchange": "NSE",
+                "exchange": exchange,  # <-- NFO or NSE
                 "symboltoken": token,
                 "interval": interval,
                 "fromdate": from_date.strftime("%Y-%m-%d 09:15"),
@@ -217,5 +225,8 @@ class AngelAPI:
 # ========== TEST CODE ==========
 if __name__ == "__main__":
     api = AngelAPI()
-    print(api.get_current_futures("SBIN"))
-# =================================
+    df = api.get_historical_data("SBIN")
+    if df is not None:
+        print(df.tail())
+    else:
+        print("❌ No data received")
