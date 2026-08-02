@@ -97,12 +97,6 @@ class AngelAPI:
                     "token": str(row["token"]),
                     "expiry": row["expiry"]
                 }
-                # ========== THIS WILL ALWAYS BE 0 (static master) ==========
-                # OI is NOT available in Scrip Master; keeping it for now,
-                # but will be removed after we find the correct Market Data API
-                if "openinterest" in row:
-                    self.futures_oi_map[row["symbol"].upper()] = row["openinterest"]
-                # ===========================================================
 
         print(f"✅ Built token map: {len(self.token_map)} symbols")
         print(f"✅ Cash Tokens: {len(self.cash_token_map)}")
@@ -122,8 +116,7 @@ class AngelAPI:
                 try:
                     expiry = datetime.strptime(data["expiry"], "%d%b%Y")
                     if expiry >= datetime.now():
-                        oi = self.futures_oi_map.get(sym, 0)
-                        matches.append((expiry, sym, data["token"], oi))
+                        matches.append((expiry, sym, data["token"]))
                 except:
                     pass
 
@@ -132,16 +125,14 @@ class AngelAPI:
 
         matches.sort(key=lambda x: x[0])
 
-        expiry, fut_symbol, token, oi = matches[0]
+        expiry, fut_symbol, token = matches[0]
 
         print(f"✅ Current Future: {fut_symbol} ({expiry.date()})")
-        print(f"📊 Open Interest (from master): {oi:,}")  # <-- This will be 0
 
         return {
             "symbol": fut_symbol,
             "token": token,
-            "expiry": expiry,
-            "oi": oi
+            "expiry": expiry
         }
 
     def get_headers(self):
@@ -216,9 +207,6 @@ class AngelAPI:
             for col in ["open", "high", "low", "close", "volume"]:
                 df[col] = pd.to_numeric(df[col])
 
-            if future and future.get("oi"):
-                df.attrs['oi'] = future["oi"]
-
             print(f"📅 {symbol}: {df.index.min().date()} --> {df.index.max().date()}")
             print(f"✅ {symbol}: {len(df)} candles")
             return df
@@ -237,25 +225,26 @@ class AngelAPI:
 
 
 # ============================================================
-# ==================== DEBUG / TEST ===========================
+# ==================== DEBUG MODE =============================
 # ============================================================
 if __name__ == "__main__":
+    # ========== ONLY PRINT FUNCTIONS LIST ==========
     api = AngelAPI()
     
-    # ========== DEBUG: Print all SmartConnect methods ==========
-    print("\n" + "="*60)
-    print("🔍 Available SmartConnect Methods:")
-    print("="*60)
-    for item in dir(api.smart):
-        if not item.startswith("_"):
-            print(f"  - {item}")
-    print("="*60 + "\n")
-    # ===========================================================
-
-    # Test historical data for SBIN
-    df = api.get_historical_data("SBIN")
-    if df is not None:
-        print(df.tail())
-        print(f"OI: {df.attrs.get('oi', 'N/A')}")
-    else:
-        print("❌ No data received")
+    print("\n" + "="*80)
+    print("🔍 SMART CONNECT - AVAILABLE METHODS")
+    print("="*80)
+    
+    # Get all methods and attributes (public ones)
+    methods = [m for m in dir(api.smart) if not m.startswith("_")]
+    
+    # Print them nicely
+    for i, method in enumerate(methods, 1):
+        print(f"  {i:2d}. {method}")
+    
+    print("="*80)
+    print(f"Total: {len(methods)} methods/attributes")
+    print("="*80 + "\n")
+    
+    print("✅ Done. Copy this list and send to me.")
+    # ================================================
