@@ -248,4 +248,4 @@ if __name__ == "__main__":
         print(df.tail())
         print(f"OI: {df.attrs.get('oi', 'N/A')}")
     else:
-        print("❌ No data received")")
+        print("❌ No data received")
