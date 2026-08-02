@@ -31,6 +31,7 @@ class AngelAPI:
         self.token_map = {}
         self.cash_token_map = {}
         self.futures_token_map = {}
+        self.futures_oi_map = {}  # <-- NEW: OI map
 
         self.is_login = False
 
@@ -75,6 +76,7 @@ class AngelAPI:
         self.token_map = {}
         self.cash_token_map = {}
         self.futures_token_map = {}
+        self.futures_oi_map = {}
 
         for row in data:
             # NSE Cash
@@ -95,6 +97,10 @@ class AngelAPI:
                     "token": str(row["token"]),
                     "expiry": row["expiry"]
                 }
+                # ========== NEW: Store OI if available ==========
+                if "oi" in row:
+                    self.futures_oi_map[row["symbol"].upper()] = row["oi"]
+                # ================================================
 
         print(f"✅ Built token map: {len(self.token_map)} symbols")
         print(f"✅ Cash Tokens: {len(self.cash_token_map)}")
@@ -114,7 +120,10 @@ class AngelAPI:
                 try:
                     expiry = datetime.strptime(data["expiry"], "%d%b%Y")
                     if expiry >= datetime.now():
-                        matches.append((expiry, sym, data["token"]))
+                        # ========== NEW: Get OI for this contract ==========
+                        oi = self.futures_oi_map.get(sym, 0)
+                        # ===================================================
+                        matches.append((expiry, sym, data["token"], oi))
                 except:
                     pass
 
@@ -123,14 +132,16 @@ class AngelAPI:
 
         matches.sort(key=lambda x: x[0])
 
-        expiry, fut_symbol, token = matches[0]
+        expiry, fut_symbol, token, oi = matches[0]
 
         print(f"✅ Current Future: {fut_symbol} ({expiry.date()})")
+        print(f"📊 Open Interest: {oi:,}")  # <-- NEW
 
         return {
             "symbol": fut_symbol,
             "token": token,
-            "expiry": expiry
+            "expiry": expiry,
+            "oi": oi  # <-- NEW
         }
 
     def get_headers(self):
@@ -156,6 +167,9 @@ class AngelAPI:
             token = future["token"]
             exchange = "NFO"
             print(f"🚀 Using FUTURE: {future['symbol']}")
+            # ========== NEW: Also return OI ==========
+            # We'll store OI in the DataFrame as an attribute
+            # ==========================================
         else:
             token = self.get_token(symbol)
             exchange = "NSE"
@@ -205,10 +219,12 @@ class AngelAPI:
             for col in ["open", "high", "low", "close", "volume"]:
                 df[col] = pd.to_numeric(df[col])
 
-            # ========== DATE RANGE VERIFICATION ==========
-            print(f"📅 {symbol}: {df.index.min().date()} --> {df.index.max().date()}")
-            # ==============================================
+            # ========== NEW: Attach OI as attribute ==========
+            if future and future.get("oi"):
+                df.attrs['oi'] = future["oi"]
+            # =================================================
 
+            print(f"📅 {symbol}: {df.index.min().date()} --> {df.index.max().date()}")
             print(f"✅ {symbol}: {len(df)} candles")
             return df
 
@@ -230,5 +246,6 @@ if __name__ == "__main__":
     df = api.get_historical_data("SBIN")
     if df is not None:
         print(df.tail())
+        print(f"OI: {df.attrs.get('oi', 'N/A')}")
     else:
-        print("❌ No data received")
+        print("❌ No data received")")
