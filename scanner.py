@@ -36,8 +36,8 @@ except ImportError:
 print("STEP-7", flush=True)
 
 # ==================== CONFIGURATION ====================
-# ========== CHANGE: MAX_WORKERS 1 → 3 ==========
-MAX_WORKERS = 3
+# ========== CHANGE: MAX_WORKERS 3 → 2 ==========
+MAX_WORKERS = 2
 # =================================================
 
 # ==================== TELEGRAM ====================
