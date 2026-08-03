@@ -9,8 +9,14 @@ import time
 import pyotp
 import requests
 import pandas as pd
+import pathlib
 from datetime import datetime, timedelta
 from SmartApi import SmartConnect
+
+# ========== CACHE DIRECTORY ==========
+CACHE_DIR = "cache"
+pathlib.Path(CACHE_DIR).mkdir(exist_ok=True)
+# =====================================
 
 
 class AngelAPI:
@@ -164,6 +170,22 @@ class AngelAPI:
         interval="ONE_DAY",
         days=365
     ):
+        # ========== CACHE CHECK ==========
+        cache_file = f"{CACHE_DIR}/{symbol}.csv"
+
+        if os.path.exists(cache_file):
+            age = time.time() - os.path.getmtime(cache_file)
+            # Cache valid for 12 hours
+            if age < 60 * 60 * 12:
+                print(f"📂 Cache: {symbol}")
+                df = pd.read_csv(
+                    cache_file,
+                    index_col=0,
+                    parse_dates=True
+                )
+                return df
+        # =================================
+
         # Try Futures first
         future = self.get_current_futures(symbol)
 
@@ -191,7 +213,7 @@ class AngelAPI:
                 "todate": to_date.strftime("%Y-%m-%d 15:30")
             }
 
-            # ========== RETRY LOGIC FOR getCandleData ==========
+            # Retry Logic for getCandleData
             result = None
             for attempt in range(3):
                 try:
@@ -211,7 +233,6 @@ class AngelAPI:
             if not result or not result.get("status"):
                 print(f"❌ {symbol}: Failed after retries")
                 return None
-            # ====================================================
 
             candles = result.get("data", [])
             if not candles:
@@ -238,6 +259,12 @@ class AngelAPI:
 
             print(f"📅 {symbol}: {df.index.min().date()} --> {df.index.max().date()}")
             print(f"✅ {symbol}: {len(df)} candles")
+
+            # ========== SAVE CACHE ==========
+            df.to_csv(cache_file)
+            print(f"💾 Cache Saved: {symbol}")
+            # =================================
+
             return df
 
         except Exception as e:
