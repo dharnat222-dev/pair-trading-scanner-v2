@@ -70,10 +70,10 @@ class AngelAPI:
 
         url = "https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json"
 
-        # ========== DEBUG: Check response status and text ==========
+        # Debug: Check response status and text
         response = requests.get(url, timeout=30)
         print(f"Status Code: {response.status_code}")
-        
+
         if response.status_code != 200:
             print("❌ Failed to download Scrip Master. Response text (first 500 chars):")
             print(response.text[:500])
@@ -86,7 +86,6 @@ class AngelAPI:
             print("Response text (first 500 chars):")
             print(response.text[:500])
             raise
-        # ===========================================================
 
         self.token_map = {}
         self.cash_token_map = {}
@@ -192,11 +191,27 @@ class AngelAPI:
                 "todate": to_date.strftime("%Y-%m-%d 15:30")
             }
 
-            result = self.smart.getCandleData(params)
+            # ========== RETRY LOGIC FOR getCandleData ==========
+            result = None
+            for attempt in range(3):
+                try:
+                    time.sleep(0.40)
+
+                    result = self.smart.getCandleData(params)
+
+                    if result and result.get("status"):
+                        break
+
+                except Exception as e:
+                    print(f"⚠️ Retry {attempt+1}/3 : {e}")
+
+                    if "Access denied because of exceeding access rate" in str(e):
+                        time.sleep(2)
 
             if not result or not result.get("status"):
-                print(f"❌ {symbol}: {result.get('message', 'Unknown Error') if result else 'No response'}")
+                print(f"❌ {symbol}: Failed after retries")
                 return None
+            # ====================================================
 
             candles = result.get("data", [])
             if not candles:
@@ -243,17 +258,17 @@ class AngelAPI:
 # ============================================================
 if __name__ == "__main__":
     api = AngelAPI()
-    
+
     print("\n" + "="*80)
     print("🔍 SMART CONNECT - AVAILABLE METHODS")
     print("="*80)
-    
+
     methods = [m for m in dir(api.smart) if not m.startswith("_")]
     for i, method in enumerate(methods, 1):
         print(f"  {i:2d}. {method}")
-    
+
     print("="*80)
     print(f"Total: {len(methods)} methods/attributes")
     print("="*80 + "\n")
-    
+
     print("✅ Done. Check the log for Status Code and Response text.")
