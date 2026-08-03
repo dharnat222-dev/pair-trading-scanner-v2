@@ -1,14 +1,16 @@
 """
-Professional Angel One API V21
-JWT Authentication + Historical Data
-- Global Rate Limiter (2 sec between requests)
-- Incremental Cache Update (only fetch missing days)
-- Robust Retry with exponential backoff
+Professional Angel One API V21 Final
+- Scrip Master Cache (token_cache.json)
+- Shared Login (Singleton)
+- Thread-Safe Rate Limiter (0.50 sec)
+- 5 Retry attempts (5-25 sec backoff)
+- Incremental Cache (3-day tolerance for weekends)
 """
 
 import os
 import json
 import time
+import threading
 import pyotp
 import requests
 import pandas as pd
@@ -16,28 +18,43 @@ import pathlib
 from datetime import datetime, timedelta
 from SmartApi import SmartConnect
 
-# ========== CACHE DIRECTORY ==========
+# ========== CACHE DIRECTORIES ==========
 CACHE_DIR = "cache"
+MASTER_CACHE_FILE = "token_cache.json"
 pathlib.Path(CACHE_DIR).mkdir(exist_ok=True)
-# =====================================
+# ========================================
 
-# ========== GLOBAL RATE LIMITER ==========
-_last_request_time = 0  # shared across all instances
+# ========== THREAD-SAFE RATE LIMITER (1️⃣) ==========
+_rate_lock = threading.Lock()
+_last_request_time = 0
 
-def _rate_limit(min_interval=2.0):
-    """Ensure at least min_interval seconds between API calls."""
+def _rate_limit(min_interval=0.50):
+    """Thread-safe rate limiter: 0.50 sec between calls."""
     global _last_request_time
-    elapsed = time.time() - _last_request_time
-    if elapsed < min_interval:
-        time.sleep(min_interval - elapsed)
-    _last_request_time = time.time()
-# =========================================
+    with _rate_lock:
+        now = time.time()
+        elapsed = now - _last_request_time
+        if elapsed < min_interval:
+            time.sleep(min_interval - elapsed)
+        _last_request_time = time.time()
+# =====================================================
 
 
 class AngelAPI:
+    _instance = None
+    _initialized = False
+
+    def __new__(cls):
+        if cls._instance is None:
+            cls._instance = super(AngelAPI, cls).__new__(cls)
+        return cls._instance
 
     def __init__(self):
-        print("🔧 [angel_api] Initializing...")
+        if AngelAPI._initialized:
+            return
+        AngelAPI._initialized = True
+
+        print("🔧 [angel_api] Initializing (Singleton)...")
 
         self.api_key = os.getenv("ANGEL_API_KEY")
         self.client_id = os.getenv("ANGEL_CLIENT_ID")
@@ -79,7 +96,7 @@ class AngelAPI:
 
         self.is_login = True
 
-        print("✅ Login Successful")
+        print("✅ Login Successful (Shared)")
         print(f"🔑 JWT Token: {self.jwt_token[:20]}... (length {len(self.jwt_token)})")
         print(f"🔑 Feed Token: {self.feed_token[:20]}...")
 
@@ -87,15 +104,26 @@ class AngelAPI:
         return True
 
     def build_token_map(self):
-        print("📥 Downloading Angel Scrip Master...")
+        if os.path.exists(MASTER_CACHE_FILE):
+            try:
+                with open(MASTER_CACHE_FILE, 'r') as f:
+                    cache_data = json.load(f)
+                    self.token_map = cache_data.get('token_map', {})
+                    self.cash_token_map = cache_data.get('cash_token_map', {})
+                    self.futures_token_map = cache_data.get('futures_token_map', {})
+                print(f"📂 Loaded Scrip Master from cache: {len(self.token_map)} symbols")
+                return
+            except Exception as e:
+                print(f"⚠️ Cache load failed: {e}, downloading fresh...")
 
+        print("📥 Downloading Angel Scrip Master...")
         url = "https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json"
 
         response = requests.get(url, timeout=30)
         print(f"Status Code: {response.status_code}")
 
         if response.status_code != 200:
-            print("❌ Failed to download Scrip Master. Response text (first 500 chars):")
+            print("❌ Failed to download Scrip Master.")
             print(response.text[:500])
             raise Exception(f"Scrip Master download failed with status {response.status_code}")
 
@@ -103,7 +131,6 @@ class AngelAPI:
             data = response.json()
         except Exception as e:
             print(f"❌ JSON parse error: {e}")
-            print("Response text (first 500 chars):")
             print(response.text[:500])
             raise
 
@@ -112,24 +139,27 @@ class AngelAPI:
         self.futures_token_map = {}
 
         for row in data:
-            # NSE Cash
-            if (
-                row.get("exch_seg") == "NSE"
-                and row.get("symbol")
-            ):
+            if row.get("exch_seg") == "NSE" and row.get("symbol"):
                 symbol = row["symbol"].replace("-EQ", "").upper()
                 self.token_map[symbol] = str(row["token"])
                 self.cash_token_map[symbol] = str(row["token"])
 
-            # NFO Futures
-            if (
-                row.get("exch_seg") == "NFO"
-                and row.get("instrumenttype") == "FUTSTK"
-            ):
+            if row.get("exch_seg") == "NFO" and row.get("instrumenttype") == "FUTSTK":
                 self.futures_token_map[row["symbol"].upper()] = {
                     "token": str(row["token"]),
                     "expiry": row["expiry"]
                 }
+
+        try:
+            with open(MASTER_CACHE_FILE, 'w') as f:
+                json.dump({
+                    'token_map': self.token_map,
+                    'cash_token_map': self.cash_token_map,
+                    'futures_token_map': self.futures_token_map
+                }, f)
+            print(f"💾 Scrip Master cached to {MASTER_CACHE_FILE}")
+        except Exception as e:
+            print(f"⚠️ Could not save master cache: {e}")
 
         print(f"✅ Built token map: {len(self.token_map)} symbols")
         print(f"✅ Cash Tokens: {len(self.cash_token_map)}")
@@ -179,22 +209,18 @@ class AngelAPI:
         }
 
     def _fetch_candle_data(self, params, symbol):
-        """
-        Internal method to fetch candle data with retry and rate limiting.
-        Returns DataFrame or None.
-        """
         result = None
-        for attempt in range(3):
+
+        # ========== 2️⃣ RETRY: 3 → 5 ==========
+        for attempt in range(5):
+            # ==================================
             try:
-                # ========== GLOBAL RATE LIMIT ==========
-                _rate_limit(min_interval=2.0)  # 2 seconds between calls
-                # ======================================
+                _rate_limit(min_interval=0.50)
 
                 result = self.smart.getCandleData(params)
 
-                # Check for rate limit error in result
                 if result and result.get("errorcode") == "AB1021":
-                    wait = 5 * (attempt + 1)  # 5, 10, 15 seconds
+                    wait = 5 * (attempt + 1)  # 3️⃣ 5,10,15,20,25
                     print(f"⏳ Rate Limit -> wait {wait} sec")
                     time.sleep(wait)
                     continue
@@ -208,19 +234,19 @@ class AngelAPI:
 
             except Exception as e:
                 error_msg = str(e)
-                print(f"⚠️ Retry {attempt+1}/3 : {error_msg}")
+                print(f"⚠️ Retry {attempt+1}/5 : {error_msg}")
 
                 if (
                     "Access denied because of exceeding access rate" in error_msg
                     or "Too many requests" in error_msg
                     or "AB1021" in error_msg
                 ):
-                    wait = 5 * (attempt + 1)  # 5, 10, 15 seconds
+                    wait = 5 * (attempt + 1)
                     print(f"⏳ Sleeping {wait} sec...")
                     time.sleep(wait)
                     continue
 
-                time.sleep(3)  # other errors, short delay
+                time.sleep(3)
 
         if not result or not result.get("status"):
             print(f"❌ {symbol}: Failed after retries")
@@ -233,34 +259,17 @@ class AngelAPI:
 
         df = pd.DataFrame(
             candles,
-            columns=[
-                "datetime",
-                "open",
-                "high",
-                "low",
-                "close",
-                "volume"
-            ]
+            columns=["datetime", "open", "high", "low", "close", "volume"]
         )
-
         df["datetime"] = pd.to_datetime(df["datetime"])
         df.set_index("datetime", inplace=True)
-
         for col in ["open", "high", "low", "close", "volume"]:
             df[col] = pd.to_numeric(df[col])
-
         return df
 
-    def get_historical_data(
-        self,
-        symbol,
-        interval="ONE_DAY",
-        days=365
-    ):
-        # ========== INCREMENTAL CACHE LOGIC ==========
+    def get_historical_data(self, symbol, interval="ONE_DAY", days=365):
         cache_file = f"{CACHE_DIR}/{symbol}.csv"
 
-        # Try to read existing cache
         if os.path.exists(cache_file):
             try:
                 df_existing = pd.read_csv(cache_file, index_col=0, parse_dates=True)
@@ -270,58 +279,55 @@ class AngelAPI:
                 df_existing = None
 
             if df_existing is not None and not df_existing.empty:
-                # Get last date and today
                 last_date = df_existing.index[-1].date()
                 today = datetime.now().date()
 
-                if last_date >= today:
-                    print(f"📂 Cache is up-to-date for {symbol}")
+                # ========== 4️⃣ WEEKEND FIX ==========
+                if last_date >= (today - timedelta(days=3)):
+                    print(f"📂 Cache is up-to-date for {symbol} (last: {last_date})")
                     return df_existing
+                # =====================================
+
+                # ========== 5️⃣ OVERLAP FETCH ==========
+                from_date = last_date - timedelta(days=1)
+                # =====================================
+
+                print(f"🔄 Fetching missing data for {symbol} from {from_date} to {today}")
+
+                future = self.get_current_futures(symbol)
+                if future:
+                    token = future["token"]
+                    exchange = "NFO"
                 else:
-                    # Need to fetch missing days
-                    from_date = last_date + timedelta(days=1)
-                    print(f"🔄 Fetching missing data for {symbol} from {from_date} to {today}")
+                    token = self.get_token(symbol)
+                    exchange = "NSE"
 
-                    # Determine token and exchange
-                    future = self.get_current_futures(symbol)
-                    if future:
-                        token = future["token"]
-                        exchange = "NFO"
-                    else:
-                        token = self.get_token(symbol)
-                        exchange = "NSE"
+                if not token:
+                    print(f"⚠️ {symbol}: Token not found, returning cached data")
+                    return df_existing
 
-                    if not token:
-                        print(f"⚠️ {symbol}: Token not found, returning cached data")
-                        return df_existing
+                params = {
+                    "exchange": exchange,
+                    "symboltoken": token,
+                    "interval": interval,
+                    "fromdate": from_date.strftime("%Y-%m-%d 09:15"),
+                    "todate": datetime.now().strftime("%Y-%m-%d 15:30")
+                }
 
-                    params = {
-                        "exchange": exchange,
-                        "symboltoken": token,
-                        "interval": interval,
-                        "fromdate": from_date.strftime("%Y-%m-%d 09:15"),
-                        "todate": datetime.now().strftime("%Y-%m-%d 15:30")
-                    }
+                df_new = self._fetch_candle_data(params, symbol)
+                if df_new is not None and not df_new.empty:
+                    df_combined = pd.concat([df_existing, df_new])
+                    df_combined = df_combined[~df_combined.index.duplicated(keep='last')]
+                    df_combined = df_combined.sort_index()
+                    df_combined.to_csv(cache_file)
+                    print(f"💾 Cache updated for {symbol} (+{len(df_new)} new rows)")
+                    return df_combined
+                else:
+                    print(f"⚠️ No new data for {symbol}, returning existing cache")
+                    return df_existing
 
-                    df_new = self._fetch_candle_data(params, symbol)
-                    if df_new is not None and not df_new.empty:
-                        # Append and deduplicate
-                        df_combined = pd.concat([df_existing, df_new])
-                        df_combined = df_combined[~df_combined.index.duplicated(keep='last')]
-                        df_combined = df_combined.sort_index()
-                        # Save updated cache
-                        df_combined.to_csv(cache_file)
-                        print(f"💾 Cache updated for {symbol} (+{len(df_new)} new rows)")
-                        return df_combined
-                    else:
-                        print(f"⚠️ No new data for {symbol}, returning existing cache")
-                        return df_existing
-        # ===============================================
-
-        # ========== FULL FETCH (no cache or invalid) ==========
-        print(f"🚀 Full fetch for {symbol} (no cache or old)")
-
-        # Determine token and exchange
+        # ========== 6️⃣ FULL FETCH ==========
+        print(f"🚀 Full fetch for {symbol}")
         future = self.get_current_futures(symbol)
         if future:
             token = future["token"]
@@ -356,7 +362,6 @@ class AngelAPI:
         else:
             print(f"❌ {symbol}: Failed to fetch data")
             return None
-        # =====================================================
 
     def logout(self):
         try:
@@ -367,22 +372,15 @@ class AngelAPI:
             pass
 
 
-# ============================================================
-# ==================== DEBUG MODE =============================
-# ============================================================
 if __name__ == "__main__":
     api = AngelAPI()
-
     print("\n" + "="*80)
     print("🔍 SMART CONNECT - AVAILABLE METHODS")
     print("="*80)
-
     methods = [m for m in dir(api.smart) if not m.startswith("_")]
     for i, method in enumerate(methods, 1):
         print(f"  {i:2d}. {method}")
-
     print("="*80)
     print(f"Total: {len(methods)} methods/attributes")
     print("="*80 + "\n")
-
-    print("✅ Done. Check the log for Status Code and Response text.")
+    print("✅ Done.")
