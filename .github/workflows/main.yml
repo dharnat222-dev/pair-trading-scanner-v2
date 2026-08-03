@@ -34,6 +34,18 @@ jobs:
           python -c "import sys; sys.path.insert(0, '.'); exec('try:\n from smartapi import SmartConnect\n print(\"✅ smartapi OK\")\nexcept ImportError:\n print(\"❌ smartapi failed\")')"
           pip show smartapi-python || echo "⚠️ smartapi-python not installed"
 
+      # ========== 🔥 NEW: GITHUB CACHE FOR ANGEL DATA ==========
+      - name: Restore Angel Cache
+        id: cache-restore
+        uses: actions/cache@v4
+        with:
+          path: |
+            cache
+            token_cache.json
+          key: angel-cache-${{ runner.os }}
+          save-always: true  # જો સ્ક્રિપ્ટ ફેલ થાય તોપણ ડાઉનલોડ થયેલ ડેટા કેશ થશે
+      # =======================================================
+
       - name: Run Scanner (Angel One API)
         env:
           ANGEL_API_KEY: ${{ secrets.ANGEL_API_KEY }}
