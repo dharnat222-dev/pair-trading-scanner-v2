@@ -76,7 +76,6 @@ class AngelAPI:
 
         url = "https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json"
 
-        # Debug: Check response status and text
         response = requests.get(url, timeout=30)
         print(f"Status Code: {response.status_code}")
 
@@ -175,7 +174,6 @@ class AngelAPI:
 
         if os.path.exists(cache_file):
             age = time.time() - os.path.getmtime(cache_file)
-            # Cache valid for 12 hours
             if age < 60 * 60 * 12:
                 print(f"📂 Cache: {symbol}")
                 df = pd.read_csv(
@@ -213,26 +211,50 @@ class AngelAPI:
                 "todate": to_date.strftime("%Y-%m-%d 15:30")
             }
 
-            # Retry Logic for getCandleData
+            # ========== UPDATED RETRY LOGIC ==========
             result = None
             for attempt in range(3):
                 try:
-                    time.sleep(0.40)
+                    # Increased delay
+                    time.sleep(1.2)
 
                     result = self.smart.getCandleData(params)
 
+                    # Check for rate limit error in result
+                    if result and result.get("errorcode") == "AB1021":
+                        wait = 8 * (attempt + 1)  # 8, 16, 24 seconds
+                        print(f"⏳ Rate Limit -> wait {wait} sec")
+                        time.sleep(wait)
+                        continue  # Retry
+
                     if result and result.get("status"):
                         break
+                    else:
+                        # Some other API error
+                        print(f"⚠️ API returned status false: {result}")
+                        time.sleep(3)
+                        continue
 
                 except Exception as e:
-                    print(f"⚠️ Retry {attempt+1}/3 : {e}")
+                    error_msg = str(e)
+                    print(f"⚠️ Retry {attempt+1}/3 : {error_msg}")
 
-                    if "Access denied because of exceeding access rate" in str(e):
-                        time.sleep(2)
+                    if (
+                        "Access denied because of exceeding access rate" in error_msg
+                        or "Too many requests" in error_msg
+                        or "AB1021" in error_msg
+                    ):
+                        wait = 8 * (attempt + 1)
+                        print(f"⏳ Sleeping {wait} sec...")
+                        time.sleep(wait)
+                        continue  # Retry
+
+                    time.sleep(3)  # Other errors, short delay
 
             if not result or not result.get("status"):
                 print(f"❌ {symbol}: Failed after retries")
                 return None
+            # ==========================================
 
             candles = result.get("data", [])
             if not candles:
