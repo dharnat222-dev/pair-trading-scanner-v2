@@ -174,7 +174,8 @@ class AngelAPI:
 
         if os.path.exists(cache_file):
             age = time.time() - os.path.getmtime(cache_file)
-            if age < 60 * 60 * 12:
+            # ========== CHANGE: 12h → 24h ==========
+            if age < 60 * 60 * 24:
                 print(f"📂 Cache: {symbol}")
                 df = pd.read_csv(
                     cache_file,
@@ -182,7 +183,7 @@ class AngelAPI:
                     parse_dates=True
                 )
                 return df
-        # =================================
+            # =====================================
 
         # Try Futures first
         future = self.get_current_futures(symbol)
@@ -215,22 +216,24 @@ class AngelAPI:
             result = None
             for attempt in range(3):
                 try:
-                    # Increased delay
-                    time.sleep(1.2)
+                    # ========== CHANGE: 1.2 → 0.25 ==========
+                    time.sleep(0.25)
+                    # =====================================
 
                     result = self.smart.getCandleData(params)
 
                     # Check for rate limit error in result
                     if result and result.get("errorcode") == "AB1021":
-                        wait = 8 * (attempt + 1)  # 8, 16, 24 seconds
+                        # ========== CHANGE: 8× → 3× ==========
+                        wait = 3 * (attempt + 1)
+                        # =====================================
                         print(f"⏳ Rate Limit -> wait {wait} sec")
                         time.sleep(wait)
-                        continue  # Retry
+                        continue
 
                     if result and result.get("status"):
                         break
                     else:
-                        # Some other API error
                         print(f"⚠️ API returned status false: {result}")
                         time.sleep(3)
                         continue
@@ -244,12 +247,14 @@ class AngelAPI:
                         or "Too many requests" in error_msg
                         or "AB1021" in error_msg
                     ):
-                        wait = 8 * (attempt + 1)
+                        # ========== CHANGE: 8× → 3× ==========
+                        wait = 3 * (attempt + 1)
+                        # =====================================
                         print(f"⏳ Sleeping {wait} sec...")
                         time.sleep(wait)
-                        continue  # Retry
+                        continue
 
-                    time.sleep(3)  # Other errors, short delay
+                    time.sleep(3)
 
             if not result or not result.get("status"):
                 print(f"❌ {symbol}: Failed after retries")
