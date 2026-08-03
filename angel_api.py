@@ -267,17 +267,17 @@ class AngelAPI:
             df[col] = pd.to_numeric(df[col])
         return df
 
-    # ==================== FINAL FIX: FUTURES ONLY + FIXED FILENAME ====================
+    # ==================== FINAL FIX: FUTURES ONLY + EXACT DATE CACHE CHECK ====================
     def get_historical_data(self, symbol, interval="ONE_DAY", days=365):
         # 1. ફ્યુચર્સ કોન્ટ્રાક્ટ શોધો
         future = self.get_current_futures(symbol)
         
-        # 2. જો ફ્યુચર્સ ન મળે તો સ્કિપ કરો (કેશ/એનએસઈ નહીં)
+        # 2. જો ફ્યુચર્સ ન મળે તો સ્કિપ કરો
         if not future:
             print(f"❌ {symbol}: No active Futures contract found. Skipping.")
             return None
 
-        # 3. ફાઈલનું નામ ફક્ત શેરના નામથી રાખો (HINDALCO.csv, WIPRO.csv, RELIANCE.csv)
+        # 3. ફાઈલનું નામ ફક્ત શેરના નામથી રાખો
         cache_file = f"{CACHE_DIR}/{symbol}.csv"
         exchange = "NFO"
         token = future["token"]
@@ -300,12 +300,19 @@ class AngelAPI:
                 last_date = df_existing.index[-1].date()
                 today = datetime.now().date()
 
-                # Weekend tolerance (છેલ્લા ૩ દિવસ જૂનો ડેટા ઓકે છે)
-                if last_date >= (today - timedelta(days=3)):
+                # ========== ✅ Exact Date Cache Check ==========
+                # If the file already has data for today, skip download
+                if last_date == today:
                     print(f"📂 Cache is up-to-date for {symbol} (last: {last_date})")
                     return df_existing
+                
+                # Special case: Today is Monday, and the file has data from Friday (3 days gap)
+                if today.weekday() == 0 and last_date == (today - timedelta(days=3)):
+                    print(f"📂 Cache is up-to-date for {symbol} (Weekend gap, last: {last_date})")
+                    return df_existing
+                # ==============================================
 
-                # 5. ફક્ત ખૂટતો ડેટા ડાઉનલોડ કરો
+                # 5. If not up-to-date, fetch only missing data
                 from_date = last_date - timedelta(days=1)
                 print(f"🔄 Fetching missing data for {symbol} from {from_date} to {today}")
 
@@ -347,8 +354,6 @@ class AngelAPI:
         if df is not None and not df.empty:
             df.to_csv(cache_file)
             print(f"💾 Cache saved for {symbol}")
-            print(f"📅 {symbol}: {df.index.min().date()} --> {df.index.max().date()}")
-            print(f"✅ {symbol}: {len(df)} candles")
             return df
         else:
             print(f"❌ {symbol}: Failed to fetch data")
