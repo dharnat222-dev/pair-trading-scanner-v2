@@ -24,7 +24,7 @@ MIN_NET_SCORE = 3
 ZSCORE_ENTRY = 2.0
 ZSCORE_WINDOW = 30
 
-# ========== OI Threshold (DISABLED for now) ==========
+# OI Threshold (disabled)
 OI_THRESHOLD = 10000
 
 # ==================== STATIC F&O STOCKS (208 UNIQUE) ====================
@@ -78,7 +78,7 @@ class PairAnalyzer:
         self.min_net_score = MIN_NET_SCORE
         self.zscore_entry = ZSCORE_ENTRY
         self.zscore_window = ZSCORE_WINDOW
-        self.oi_threshold = OI_THRESHOLD  # Kept for future use
+        self.oi_threshold = OI_THRESHOLD
 
     def _get_sector(self, ticker):
         try:
@@ -109,16 +109,19 @@ class PairAnalyzer:
             if abs(corr) < self.correlation_threshold:
                 return None, "Correlation"
 
+            # ========== CHANGE: Rolling Correlation using numpy ==========
             if length > rolling_window:
-                s1_series = close_prices[ticker1]
-                s2_series = close_prices[ticker2]
-                roll_corr = s1_series.rolling(rolling_window).corr(s2_series)
-                last_roll_corr = roll_corr.iloc[-1] if not pd.isna(roll_corr.iloc[-1]) else 0.5
+                # Instead of pandas rolling, compute corr on last rolling_window points
+                last_roll_corr = np.corrcoef(
+                    s1_clean[-rolling_window:],
+                    s2_clean[-rolling_window:]
+                )[0, 1]
                 if last_roll_corr < 0.50:
                     return None, "RollCorr"
                 rolling_corr = last_roll_corr
             else:
                 rolling_corr = corr
+            # ============================================================
 
             try:
                 coint_t, p_value, _ = coint(s1_clean, s2_clean)
@@ -127,7 +130,10 @@ class PairAnalyzer:
             except:
                 return None, "Cointegration"
 
-            beta = np.polyfit(s1_clean, s2_clean, 1)[0]
+            # ========== CHANGE: Beta using covariance/variance ==========
+            beta = np.cov(s1_clean, s2_clean)[0, 1] / np.var(s1_clean)
+            # ============================================================
+
             if beta < self.beta_min or beta > self.beta_max:
                 return None, "Beta"
 
@@ -144,18 +150,15 @@ class PairAnalyzer:
             if spread_vol > self.volatility_threshold:
                 return None, "Volatility"
 
-            # ========== OI FILTER - DISABLED ==========
-            # OI is not available via current API, skipping filter.
-            # Keep OI variables for future use.
+            # OI disabled
             oi1 = 0
             oi2 = 0
             if ticker1 in volume_data.columns and ticker2 in volume_data.columns:
                 oi1 = volume_data[ticker1].mean()
                 oi2 = volume_data[ticker2].mean()
-                # OI check is commented out to avoid rejecting pairs
+                # OI filter commented out
                 # if oi1 < self.oi_threshold or oi2 < self.oi_threshold:
                 #     return None, "OI"
-            # ==========================================
 
             spread_mean = np.mean(spread)
             spread_std = np.std(spread)
