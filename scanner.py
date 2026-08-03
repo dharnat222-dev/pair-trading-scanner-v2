@@ -36,7 +36,9 @@ except ImportError:
 print("STEP-7", flush=True)
 
 # ==================== CONFIGURATION ====================
-MAX_WORKERS = 1
+# ========== CHANGE: MAX_WORKERS 1 → 3 ==========
+MAX_WORKERS = 3
+# =================================================
 
 # ==================== TELEGRAM ====================
 try:
@@ -173,7 +175,7 @@ def fetch_data_individual(tickers, start_date, end_date):
     chunks = [tickers[i:i+chunk_size] for i in range(0, len(tickers), chunk_size)]
 
     close_data = {}
-    oi_data = {}  # Still keeping OI data for future
+    oi_data = {}
     successful = 0
     failed = 0
     total = len(tickers)
@@ -199,7 +201,6 @@ def fetch_data_individual(tickers, start_date, end_date):
                 )
                 if df is not None and not df.empty and len(df) > 20:
                     local_close[clean] = df['close']
-                    # OI (set to 0 for now)
                     local_oi[clean] = pd.Series([0] * len(df), index=df.index)
                     print(f"    [W{worker_id}] ✅ {clean}: {len(df)} rows", flush=True)
                     success_count += 1
@@ -263,7 +264,6 @@ def main():
     print(f"   • Beta ({BETA_MIN}-{BETA_MAX})", flush=True)
     print(f"   • ADF p ≤ {ADF_THRESHOLD}", flush=True)
     print(f"   • Volatility ≤ {VOLATILITY_THRESHOLD}", flush=True)
-    # ========== OI filter removed from display ==========
     print(f"   • Net Score ≥ {MIN_NET_SCORE}", flush=True)
     print(f"   • Z-Score ≥ ±{ZSCORE_ENTRY} for entry", flush=True)
     print("=" * 80, flush=True)
@@ -302,13 +302,11 @@ def main():
     print(f"\n🔍 Scanning {total_pairs:,} pairs...", flush=True)
 
     results = []
-    # ========== OI removed from counts ==========
     counts = {
         'Sector': 0, 'Length': 0, 'Correlation': 0, 'RollCorr': 0,
         'Cointegration': 0, 'Beta': 0, 'ADF': 0, 'Volatility': 0,
         'NetScore': 0, 'Passed': 0
     }
-    # ===========================================
 
     for i, (t1, t2) in enumerate(pairs):
         if (i+1) % 1000 == 0:
@@ -341,7 +339,6 @@ def main():
     print(f"❌ Failed at Beta (0.5-1.5)        : {counts['Beta']:,}", flush=True)
     print(f"❌ Failed at ADF (p≤0.10)          : {counts['ADF']:,}", flush=True)
     print(f"❌ Failed at Volatility (≤0.60)    : {counts['Volatility']:,}", flush=True)
-    # ========== OI removed from report ==========
     print(f"❌ Failed at Net Score (≥{MIN_NET_SCORE})   : {counts['NetScore']:,}", flush=True)
     print("-" * 60, flush=True)
     print(f"✅ QUALIFIED PAIRS                  : {counts['Passed']:,}", flush=True)
@@ -356,21 +353,19 @@ def main():
         df['Trade_Quality'] = df.apply(get_trade_quality, axis=1)
         df = df.sort_values(by=['Net_Score', 'Abs_Z'], ascending=[False, False])
 
-        # ========== OI columns removed ==========
         final_columns = [
             'Ticker1', 'Action1', 'Ticker2', 'Action2',
             'Net_Score', 'Z_Score', 'Abs_Z', 'Entry_Status',
             'Trade_Quality', 'MeanReversion_Rating', 'MeanReversion_Prob',
-            'Hurst_Score', 'CADF_Score', 
+            'Hurst_Score', 'CADF_Score',
             'Hurst', 'CADF_Confidence', 'Correlation',
-            'Rolling_Correlation', 'Cointegration_PValue', 
+            'Rolling_Correlation', 'Cointegration_PValue',
             'ADF_Statistic', 'ADF_PValue', 'Beta', 'Half_Life',
             'Position_Size', 'Volatility',
-            'Spread', 'Rolling_Mean', 'Rolling_Std', 
+            'Spread', 'Rolling_Mean', 'Rolling_Std',
             'ZScore_Percentile',
             'ZScore_Window', 'Min_Net_Score_Required', 'ZScore_Entry_Threshold'
         ]
-        # ========================================
 
         df_entry = df[df['Entry_Status'] == '✅ ENTRY']
         df_wait = df[df['Entry_Status'] == '⏳ WAIT']
