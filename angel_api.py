@@ -174,7 +174,7 @@ class AngelAPI:
 
         if os.path.exists(cache_file):
             age = time.time() - os.path.getmtime(cache_file)
-            # ========== CHANGE: 12h → 24h ==========
+            # Cache valid for 24 hours
             if age < 60 * 60 * 24:
                 print(f"📂 Cache: {symbol}")
                 df = pd.read_csv(
@@ -183,7 +183,6 @@ class AngelAPI:
                     parse_dates=True
                 )
                 return df
-            # =====================================
 
         # Try Futures first
         future = self.get_current_futures(symbol)
@@ -212,21 +211,19 @@ class AngelAPI:
                 "todate": to_date.strftime("%Y-%m-%d 15:30")
             }
 
-            # ========== UPDATED RETRY LOGIC ==========
+            # ========== RETRY LOGIC ==========
             result = None
             for attempt in range(3):
                 try:
-                    # ========== CHANGE: 1.2 → 0.25 ==========
-                    time.sleep(0.25)
-                    # =====================================
+                    # ========== CHANGE: 0.25 → 0.8 ==========
+                    time.sleep(0.8)
+                    # ======================================
 
                     result = self.smart.getCandleData(params)
 
                     # Check for rate limit error in result
                     if result and result.get("errorcode") == "AB1021":
-                        # ========== CHANGE: 8× → 3× ==========
-                        wait = 3 * (attempt + 1)
-                        # =====================================
+                        wait = 3 * (attempt + 1)  # 3, 6, 9 seconds
                         print(f"⏳ Rate Limit -> wait {wait} sec")
                         time.sleep(wait)
                         continue
@@ -247,9 +244,7 @@ class AngelAPI:
                         or "Too many requests" in error_msg
                         or "AB1021" in error_msg
                     ):
-                        # ========== CHANGE: 8× → 3× ==========
                         wait = 3 * (attempt + 1)
-                        # =====================================
                         print(f"⏳ Sleeping {wait} sec...")
                         time.sleep(wait)
                         continue
