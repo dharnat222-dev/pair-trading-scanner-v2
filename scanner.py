@@ -36,9 +36,9 @@ except ImportError:
 print("STEP-7", flush=True)
 
 # ==================== CONFIGURATION ====================
-# ========== CHANGE: MAX_WORKERS 3 → 2 ==========
+# ========== CHANGE: MAX_WORKERS 3 → 1 (stable) ==========
 MAX_WORKERS = 1
-# =================================================
+# =======================================================
 
 # ==================== TELEGRAM ====================
 try:
@@ -163,7 +163,7 @@ END_DATE = datetime.now().strftime("%Y-%m-%d")
 
 print(f"📊 Total stocks loaded: {len(TICKERS)}", flush=True)
 
-# ==================== DATA FETCHING ====================
+# ==================== DATA FETCHING (WITH RETRY PASS) ====================
 def fetch_data_individual(tickers, start_date, end_date):
     print(f"    🚀 Fetching {len(tickers)} stocks with {MAX_WORKERS} workers...", flush=True)
 
@@ -179,13 +179,15 @@ def fetch_data_individual(tickers, start_date, end_date):
     successful = 0
     failed = 0
     total = len(tickers)
+    failed_symbols = []  # 🔥 Track failed symbols for retry
 
     def fetch_chunk(chunk, worker_id):
         print(f"    [W{worker_id}] Creating AngelAPI instance...", flush=True)
-        api = AngelAPI()
+        api = AngelAPI()  # Singleton – same instance reused
 
         local_close = {}
         local_oi = {}
+        local_failed = []
         success_count = 0
         fail_count = 0
 
@@ -206,26 +208,66 @@ def fetch_data_individual(tickers, start_date, end_date):
                     success_count += 1
                 else:
                     print(f"    [W{worker_id}] ⚠️ {clean}: Insufficient data", flush=True)
+                    local_failed.append(clean)
                     fail_count += 1
             except Exception as e:
                 print(f"    [W{worker_id}] ❌ {clean}: {str(e)[:50]}", flush=True)
+                local_failed.append(clean)
                 fail_count += 1
 
-        return local_close, local_oi, success_count, fail_count
+        return local_close, local_oi, local_failed, success_count, fail_count
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
         futures = [executor.submit(fetch_chunk, chunk, i) for i, chunk in enumerate(chunks)]
 
         for future in concurrent.futures.as_completed(futures):
             try:
-                close_chunk, oi_chunk, succ, fail = future.result(timeout=120)
+                # ========== 3️⃣ TIMEOUT: 120 → 300 ==========
+                close_chunk, oi_chunk, failed_chunk, succ, fail = future.result(timeout=300)
+                # ==============================================
                 close_data.update(close_chunk)
                 oi_data.update(oi_chunk)
+                failed_symbols.extend(failed_chunk)
                 successful += succ
                 failed += fail
             except Exception as e:
                 print(f"    ⚠️ Worker error: {e}", flush=True)
                 failed += 1
+
+    # ========== 1️⃣ RETRY PASS FOR FAILED SYMBOLS ==========
+    if failed_symbols:
+        failed_symbols = sorted(set(failed_symbols))  # unique
+        print(f"\n    🔄 Retrying {len(failed_symbols)} unique failed symbols...", flush=True)
+        print("    ⏳ Cooling down for 10 seconds...", flush=True)
+        time.sleep(10)
+
+        api = AngelAPI()  # same singleton
+        retry_success = 0
+
+        for symbol in failed_symbols:
+            print(f"    🔄 Retry: {symbol}...", flush=True)
+            try:
+                df = api.get_historical_data(
+                    symbol=symbol,
+                    interval="ONE_DAY",
+                    days=365
+                )
+                if df is not None and not df.empty and len(df) > 20:
+                    close_data[symbol] = df['close']
+                    oi_data[symbol] = pd.Series([0] * len(df), index=df.index)
+                    print(f"    ✅ Retry SUCCESS: {symbol} ({len(df)} rows)", flush=True)
+                    retry_success += 1
+                else:
+                    print(f"    ❌ Retry FAILED: {symbol}", flush=True)
+            except Exception as e:
+                print(f"    ❌ Retry error {symbol}: {str(e)[:50]}", flush=True)
+
+        successful += retry_success
+        # ========== 2️⃣ COUNT FIX ==========
+        failed = total - successful
+        # ===================================
+
+        print(f"    📊 Retry summary: {retry_success} recovered, {len(failed_symbols) - retry_success} still failed", flush=True)
 
     print(f"\n    📊 Fetch Summary: {successful} successful, {failed} failed out of {total}", flush=True)
 
@@ -286,10 +328,14 @@ def main():
     print(f"📊 Loaded Stocks   : {len(loaded)}", flush=True)
     print(f"📊 Missing Stocks  : {len(missing)}", flush=True)
 
+    # ========== 4️⃣ MISSING SYMBOLS TRUNCATED ==========
     if missing:
-        print("❌ Missing Symbols:", flush=True)
-        for s in missing:
+        print("❌ Missing Symbols (first 20):", flush=True)
+        for s in missing[:20]:
             print(f"   - {s}", flush=True)
+        if len(missing) > 20:
+            print(f"   ... and {len(missing) - 20} more", flush=True)
+    # ====================================================
 
     tickers = list(close_prices.columns)
 
@@ -308,9 +354,11 @@ def main():
         'NetScore': 0, 'Passed': 0
     }
 
+    # ========== 6️⃣ PAIR PROGRESS: 1000 → 500 ==========
     for i, (t1, t2) in enumerate(pairs):
-        if (i+1) % 1000 == 0:
+        if (i+1) % 500 == 0:
             print(f"    Processing pair {i+1}/{total_pairs}...", flush=True)
+        # =================================================
 
         result, stage = analyzer.analyze_pair(t1, t2, close_prices, oi_data)
 
