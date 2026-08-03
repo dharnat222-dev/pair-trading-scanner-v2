@@ -267,47 +267,47 @@ class AngelAPI:
             df[col] = pd.to_numeric(df[col])
         return df
 
-    # ==================== અહીં ફેરફાર કર્યો છે (MODIFIED) ====================
+    # ==================== FINAL FIX: FUTURES ONLY + FIXED FILENAME ====================
     def get_historical_data(self, symbol, interval="ONE_DAY", days=365):
-        # 1. પહેલા ફ્યુચર્સ કોન્ટ્રાક્ટ ચેક કરીએ
+        # 1. ફ્યુચર્સ કોન્ટ્રાક્ટ શોધો
         future = self.get_current_futures(symbol)
         
-        # 2. ફાઈલનું નામ ફ્યુચર્સ હોય તો કોન્ટ્રાક્ટ સાથે બનાવો, નહીં તો સિમ્બલથી
-        if future:
-            cache_file = f"{CACHE_DIR}/{future['symbol']}.csv"
-            exchange = "NFO"
-            token = future["token"]
-            print(f"🚀 Using FUTURE: {future['symbol']}")
-        else:
-            cache_file = f"{CACHE_DIR}/{symbol}.csv"
-            exchange = "NSE"
-            token = self.get_token(symbol)
+        # 2. જો ફ્યુચર્સ ન મળે તો સ્કિપ કરો (કેશ/એનએસઈ નહીં)
+        if not future:
+            print(f"❌ {symbol}: No active Futures contract found. Skipping.")
+            return None
+
+        # 3. ફાઈલનું નામ ફક્ત શેરના નામથી રાખો (HINDALCO.csv, WIPRO.csv, RELIANCE.csv)
+        cache_file = f"{CACHE_DIR}/{symbol}.csv"
+        exchange = "NFO"
+        token = future["token"]
+        print(f"🚀 Using FUTURE: {future['symbol']}")
 
         if not token:
             print(f"⚠️ {symbol}: Token not found")
             return None
 
-        # 3. હવે આ નવા ફાઈલ નામથી કેશ ચેક કરો
+        # 4. કેશ ચેક કરો
         if os.path.exists(cache_file):
             try:
                 df_existing = pd.read_csv(cache_file, index_col=0, parse_dates=True)
-                print(f"📂 Cache found for {os.path.basename(cache_file)}, size: {len(df_existing)} rows")
+                print(f"📂 Cache found for {symbol}, size: {len(df_existing)} rows")
             except Exception as e:
-                print(f"⚠️ Cache read error for {os.path.basename(cache_file)}: {e}")
+                print(f"⚠️ Cache read error for {symbol}: {e}")
                 df_existing = None
 
             if df_existing is not None and not df_existing.empty:
                 last_date = df_existing.index[-1].date()
                 today = datetime.now().date()
 
-                # Weekend tolerance (3 days)
+                # Weekend tolerance (છેલ્લા ૩ દિવસ જૂનો ડેટા ઓકે છે)
                 if last_date >= (today - timedelta(days=3)):
-                    print(f"📂 Cache is up-to-date for {os.path.basename(cache_file)} (last: {last_date})")
+                    print(f"📂 Cache is up-to-date for {symbol} (last: {last_date})")
                     return df_existing
 
-                # Overlap fetch (missing data only)
+                # 5. ફક્ત ખૂટતો ડેટા ડાઉનલોડ કરો
                 from_date = last_date - timedelta(days=1)
-                print(f"🔄 Fetching missing data for {os.path.basename(cache_file)} from {from_date} to {today}")
+                print(f"🔄 Fetching missing data for {symbol} from {from_date} to {today}")
 
                 params = {
                     "exchange": exchange,
@@ -323,14 +323,14 @@ class AngelAPI:
                     df_combined = df_combined[~df_combined.index.duplicated(keep='last')]
                     df_combined = df_combined.sort_index()
                     df_combined.to_csv(cache_file)
-                    print(f"💾 Cache updated for {os.path.basename(cache_file)} (+{len(df_new)} new rows)")
+                    print(f"💾 Cache updated for {symbol} (+{len(df_new)} new rows)")
                     return df_combined
                 else:
-                    print(f"⚠️ No new data for {os.path.basename(cache_file)}, returning existing cache")
+                    print(f"⚠️ No new data for {symbol}, returning existing cache")
                     return df_existing
 
-        # 4. જો ફાઈલ જ ન હોય તો જ Full Fetch થાય
-        print(f"🚀 Full fetch for {os.path.basename(cache_file)}")
+        # 6. જો ફાઈલ જ ન હોય તો જ Full Fetch થાય
+        print(f"🚀 Full fetch for {symbol}")
 
         to_date = datetime.now()
         from_date = to_date - timedelta(days=days)
@@ -346,14 +346,14 @@ class AngelAPI:
         df = self._fetch_candle_data(params, symbol)
         if df is not None and not df.empty:
             df.to_csv(cache_file)
-            print(f"💾 Cache saved for {os.path.basename(cache_file)}")
-            print(f"📅 {os.path.basename(cache_file)}: {df.index.min().date()} --> {df.index.max().date()}")
-            print(f"✅ {os.path.basename(cache_file)}: {len(df)} candles")
+            print(f"💾 Cache saved for {symbol}")
+            print(f"📅 {symbol}: {df.index.min().date()} --> {df.index.max().date()}")
+            print(f"✅ {symbol}: {len(df)} candles")
             return df
         else:
             print(f"❌ {symbol}: Failed to fetch data")
             return None
-    # =============================================================================
+    # ============================================================================
 
     def logout(self):
         try:
