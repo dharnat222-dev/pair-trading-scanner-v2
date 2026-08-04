@@ -337,14 +337,26 @@ def main():
             print(f"   ... and {len(missing) - 20} more", flush=True)
     # ====================================================
 
-    tickers = list(close_prices.columns)
+    # ========== 🔥 FIX 1: SORTED TICKERS ==========
+    tickers = sorted(close_prices.columns.tolist())
+    # ==============================================
 
     if len(tickers) < 2:
         print("❌ Need at least 2 stocks", flush=True)
         return
 
-    pairs = [(tickers[i], tickers[j]) for i in range(len(tickers)) for j in range(i+1, len(tickers))]
+    # ========== 🔥 FIX 2: SAFE PAIR GENERATION (SORTED + DUPLICATE REMOVAL) ==========
+    pair_set = set()
+    pairs = []
+    for i in range(len(tickers)):
+        for j in range(i + 1, len(tickers)):
+            t1, t2 = sorted([tickers[i], tickers[j]])
+            if (t1, t2) not in pair_set:
+                pair_set.add((t1, t2))
+                pairs.append((t1, t2))
     total_pairs = len(pairs)
+    # =================================================================================
+
     print(f"\n🔍 Scanning {total_pairs:,} pairs...", flush=True)
 
     results = []
