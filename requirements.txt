@@ -10,3 +10,4 @@ smartapi-python==1.5.5
 logzero>=1.7.0
 websocket-client>=1.5.0
 pycryptodome>=3.18.0
+streamlit>=1.37.0
