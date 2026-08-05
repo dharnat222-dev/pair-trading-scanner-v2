@@ -3,7 +3,7 @@ import subprocess
 import os
 
 st.set_page_config(
-    page_title="Pair Trading Scanner",
+    page_title="Professional Pair Trading Scanner",
     layout="wide"
 )
 
@@ -13,21 +13,29 @@ st.success("✅ Website is Running Successfully!")
 st.write("Click the button below to run the scanner.")
 
 if st.button("🚀 Run Scanner"):
+
+    if not os.path.exists("scanner.py"):
+        st.error("❌ scanner.py not found!")
+        st.stop()
+
     with st.spinner("Running Scanner... Please wait..."):
+
         result = subprocess.run(
             ["python", "scanner.py"],
             capture_output=True,
             text=True
         )
 
+        st.subheader("Console Output")
+        st.code(result.stdout + "\n" + result.stderr)
+
         if result.returncode == 0:
             st.success("✅ Scanner Completed Successfully!")
-            st.text(result.stdout)
         else:
             st.error("❌ Scanner Failed")
-            st.text(result.stderr)
 
 if os.path.exists("output"):
+
     st.subheader("📂 Output Files")
 
     for file in os.listdir("output"):
@@ -35,7 +43,7 @@ if os.path.exists("output"):
 
         with open(path, "rb") as f:
             st.download_button(
-                label=f"⬇️ {file}",
+                label=f"⬇️ Download {file}",
                 data=f,
                 file_name=file
             )
