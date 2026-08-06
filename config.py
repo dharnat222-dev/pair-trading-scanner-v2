@@ -6,21 +6,28 @@ Configuration File - Pair Trading Scanner
 - Mode Selection
 """
 
+import os
+
 # ==================== TELEGRAM ====================
-TELEGRAM_BOT_TOKEN = "8930837157:AAH9WEoWv-vq36_HeCfSzDJJzBIUTn48RYk"
-TELEGRAM_CHAT_ID = "953275457"
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
+TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 TELEGRAM_ENABLED = True
 
-# ==================== ANGEL ONE API (REAL) ====================
-ANGEL_API_KEY = "3k16AOie"
-ANGEL_CLIENT_ID = "K202720"
-CLIENT_ID = "K202720"
-API_KEY = "3k16AOie"
-PASSWORD = "1992"        # 🔥 તમારો Password અહીં મૂકો
-TOTP_SECRET = "FXXHRYYNXS66HIXBEY73NPH3O4"   # 🔥 તમારો TOTP Secret
+# ==================== ANGEL ONE API ====================
+ANGEL_API_KEY = os.getenv("ANGEL_API_KEY", "")
+ANGEL_CLIENT_ID = os.getenv("ANGEL_CLIENT_ID", "")
+ANGEL_PASSWORD = os.getenv("ANGEL_PASSWORD", "")
+ANGEL_TOTP_SECRET = os.getenv("ANGEL_TOTP_SECRET", "")
+
+# ==================== COMPATIBILITY ====================
+CLIENT_ID = ANGEL_CLIENT_ID
+API_KEY = ANGEL_API_KEY
+PASSWORD = ANGEL_PASSWORD
+PIN = ANGEL_PASSWORD
+TOTP_SECRET = ANGEL_TOTP_SECRET
 
 # ==================== MODE ====================
-USE_MOCK_API = False  # 🔥 Real API Mode
+USE_MOCK_API = False
 
 # ==================== OTHER ====================
 DEBUG_MODE = True
