@@ -14,27 +14,25 @@ except ImportError:
         return "UNKNOWN"
 
 # ==================== CONFIGURATION ====================
-MIN_DATA_POINTS = 60              # 30 → 60 (વધુ reliable stats)
+MIN_DATA_POINTS = 60
 CORRELATION_THRESHOLD = 0.55
 COINTEGRATION_THRESHOLD = 0.15
 BETA_MIN = 0.5
 BETA_MAX = 1.5
 ADF_THRESHOLD = 0.10
-VOLATILITY_THRESHOLD = 0.60
+VOLATILITY_THRESHOLD = 0.08        # 🔥 0.60 → 0.08 (Price-relative scale માટે recalibrate)
 MIN_NET_SCORE = 3
 ZSCORE_ENTRY = 2.0
 ZSCORE_WINDOW = 30
 
-# NEW PARAMETERS (Accuracy માટે)
-HURST_THRESHOLD = 0.45            # હવે HARD FILTER નથી - ફક્ત reference માટે રાખ્યું
-HALF_LIFE_MIN = 1                 # દિવસ - ખૂબ ઝડપી = noise risk
-HALF_LIFE_MAX = 30                # 20 → 30 (થોડું loose - નાના sample size ને accommodate કરવા)
-MIN_LIQUIDITY = 500000            # Daily avg volume (shares)
+HURST_THRESHOLD = 0.45
+HALF_LIFE_MIN = 1
+HALF_LIFE_MAX = 30
+MIN_LIQUIDITY = 500000
 
-# OI Threshold
 OI_THRESHOLD = 10000
 
-# ==================== STATIC F&O STOCKS (208 UNIQUE - SORTED) ====================
+# ==================== STATIC F&O STOCKS ====================
 STATIC_FNO_STOCKS = [
     "360ONE","ABB","APLAPOLLO","AUBANK","ADANIENSOL","ADANIENT","ADANIGREEN",
     "ADANIPORTS","ADANIPOWER","ABCAPITAL","ALKEM","AMBER","AMBUJACEM",
@@ -75,16 +73,6 @@ BAD_TICKERS = ['ADANIGREEN', 'ADANITRANS']
 
 # ==================== HELPER: HURST EXPONENT ====================
 def calculate_hurst(spread, max_lag=20):
-    """
-    R/S method - Hurst Exponent calculate કરે
-    H < 0.5 = Mean Reverting (pairs trading માટે સારું)
-    H = 0.5 = Random Walk
-    H > 0.5 = Trending (pairs trading માટે ખરાબ)
-
-    NOTE: હવે આ hard filter નથી, ફક્ત scoring માટે વપરાય છે.
-    નાના data samples (< 300 rows) પર Hurst noisy હોય છે,
-    એટલે Cointegration + ADF test ને primary mean-reversion check તરીકે trust કરીએ છીએ.
-    """
     spread = np.array(spread)
     max_lag = min(max_lag, len(spread) // 2)
 
@@ -105,10 +93,6 @@ def calculate_hurst(spread, max_lag=20):
 
 # ==================== HELPER: HALF-LIFE ====================
 def calculate_half_life(spread):
-    """
-    Ornstein-Uhlenbeck process પરથી Half-Life calculate કરે.
-    એટલે spread કેટલા દિવસમાં mean તરફ 50% પાછું આવશે.
-    """
     spread = np.array(spread)
     spread_lag = spread[:-1]
     spread_diff = np.diff(spread)
@@ -221,12 +205,17 @@ class PairAnalyzer:
             # HURST EXPONENT (SOFT - calculate only, NOT hard filter)
             hurst = calculate_hurst(spread)
 
-            # HALF-LIFE FILTER (loose - 1 to 30 days)
+            # HALF-LIFE FILTER
             half_life = calculate_half_life(spread)
             if half_life < self.half_life_min or half_life > self.half_life_max:
                 return None, "HalfLife"
 
-            spread_vol = np.std(spread) / (np.mean(np.abs(spread)) + 1e-6)
+            # ===== 🔥 FIXED: VOLATILITY (Price-Relative, NOT spread-mean-relative) =====
+            # જૂનું formula spread ના પોતાના mean પર આધારિત હતું, જે OLS centered spread
+            # (mean≈0) સાથે ખોટું/અસ્થિર પરિણામ આપતું હતું.
+            # નવું formula: spread ની std ને stock ની actual price level સાથે compare કરે છે
+            avg_price_level = np.mean(np.abs(s2_clean))
+            spread_vol = np.std(spread) / (avg_price_level + 1e-6)
             if spread_vol > self.volatility_threshold:
                 return None, "Volatility"
 
@@ -338,9 +327,10 @@ class PairAnalyzer:
         else:
             score += 4
 
-        if vol <= 0.30:
+        # 🔥 FIXED: Volatility scoring - નવા scale (0.08 max) પ્રમાણે adjust
+        if vol <= 0.03:
             score += 8
-        elif vol <= 0.45:
+        elif vol <= 0.05:
             score += 5
         else:
             score += 2
