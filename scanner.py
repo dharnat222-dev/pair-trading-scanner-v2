@@ -1,5 +1,5 @@
 """
-Professional Pair Trading Scanner V19 - FULL DEBUG STEPS
+Professional Pair Trading Scanner V20 - OPTIMIZED + ACCURATE
 ===============================================================================
 """
 
@@ -17,6 +17,7 @@ import zipfile
 import requests
 import warnings
 import concurrent.futures
+import threading
 import time
 warnings.filterwarnings('ignore')
 
@@ -36,9 +37,8 @@ except ImportError:
 print("STEP-7", flush=True)
 
 # ==================== CONFIGURATION ====================
-# ========== CHANGE: MAX_WORKERS 3 → 1 (stable) ==========
-MAX_WORKERS = 1
-# =======================================================
+MAX_WORKERS = 3                  # 🔥 1 → 3 (parallel, rate-limit-safe with lock)
+API_LOCK = threading.Lock()      # 🔥 NEW: Rate limit protection
 
 # ==================== TELEGRAM ====================
 try:
@@ -105,10 +105,10 @@ def send_telegram_alert(pairs_df, alert_type="ENTRY"):
                 distance = -ZSCORE_ENTRY - zscore
                 need = f"Need Z ≤ -{ZSCORE_ENTRY}"
             distance_line = f"   📏 Distance: {distance:.2f} ({need})"
-            half_life_line = f"   ⏳ Est. Wait: {half_life:.1f} days (Half-Life)" if half_life != 999 else ""
+            half_life_line = f"   ⏳ Est. Wait: {half_life:.1f} days (Half-Life)" if half_life != 999 else "   ⏳ Est. Wait: Not mean-reverting"
         else:
             distance_line = ""
-            half_life_line = ""
+            half_life_line = f"   ⏳ Half-Life: {half_life:.1f} days" if half_life != 999 else ""
 
         message += f"📊 *{t1}* ↔ *{t2}*\n"
         message += f"   Z-Score: {zscore:.2f}\n"
@@ -129,15 +129,17 @@ def send_telegram_alert(pairs_df, alert_type="ENTRY"):
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
     payload = {'chat_id': TELEGRAM_CHAT_ID, 'text': message, 'parse_mode': 'Markdown'}
 
-    response = requests.post(url, data=payload, timeout=10)
+    try:
+        response = requests.post(url, data=payload, timeout=10)
+        print(f"Status Code: {response.status_code}", flush=True)
+        print(f"Response: {response.text}", flush=True)
 
-    print(f"Status Code: {response.status_code}", flush=True)
-    print(f"Response: {response.text}", flush=True)
-
-    if response.status_code == 200:
-        print("✅ Telegram message sent!", flush=True)
-    else:
-        print("❌ Telegram API Failed", flush=True)
+        if response.status_code == 200:
+            print("✅ Telegram message sent!", flush=True)
+        else:
+            print("❌ Telegram API Failed", flush=True)
+    except Exception as e:
+        print(f"❌ Telegram send error: {e}", flush=True)
 
 # ==================== F&O STOCKS ====================
 def get_ticker_universe():
@@ -163,7 +165,7 @@ END_DATE = datetime.now().strftime("%Y-%m-%d")
 
 print(f"📊 Total stocks loaded: {len(TICKERS)}", flush=True)
 
-# ==================== DATA FETCHING (WITH RETRY PASS) ====================
+# ==================== DATA FETCHING (PARALLEL + THREAD-SAFE + RETRY) ====================
 def fetch_data_individual(tickers, start_date, end_date):
     print(f"    🚀 Fetching {len(tickers)} stocks with {MAX_WORKERS} workers...", flush=True)
 
@@ -179,11 +181,11 @@ def fetch_data_individual(tickers, start_date, end_date):
     successful = 0
     failed = 0
     total = len(tickers)
-    failed_symbols = []  # 🔥 Track failed symbols for retry
+    failed_symbols = []
 
     def fetch_chunk(chunk, worker_id):
         print(f"    [W{worker_id}] Creating AngelAPI instance...", flush=True)
-        api = AngelAPI()  # Singleton – same instance reused
+        api = AngelAPI()
 
         local_close = {}
         local_oi = {}
@@ -195,15 +197,22 @@ def fetch_data_individual(tickers, start_date, end_date):
             clean = ticker.replace('.NS', '')
 
             try:
-                print(f"    [W{worker_id}] 🔄 {clean}...", flush=True)
-                df = api.get_historical_data(
-                    symbol=clean,
-                    interval="ONE_DAY",
-                    days=365
-                )
+                # 🔥 FIX: Rate limit protection via lock
+                with API_LOCK:
+                    df = api.get_historical_data(
+                        symbol=clean,
+                        interval="ONE_DAY",
+                        days=365
+                    )
+                    time.sleep(0.35)  # Angel One: max ~3 req/sec compliance
+
                 if df is not None and not df.empty and len(df) > 20:
                     local_close[clean] = df['close']
-                    local_oi[clean] = pd.Series([0] * len(df), index=df.index)
+                    # 🔥 FIX: Real volume instead of hardcoded zeros
+                    if 'volume' in df.columns:
+                        local_oi[clean] = df['volume']
+                    else:
+                        local_oi[clean] = pd.Series([0] * len(df), index=df.index)
                     print(f"    [W{worker_id}] ✅ {clean}: {len(df)} rows", flush=True)
                     success_count += 1
                 else:
@@ -222,9 +231,7 @@ def fetch_data_individual(tickers, start_date, end_date):
 
         for future in concurrent.futures.as_completed(futures):
             try:
-                # ========== 3️⃣ TIMEOUT: 120 → 300 ==========
                 close_chunk, oi_chunk, failed_chunk, succ, fail = future.result(timeout=300)
-                # ==============================================
                 close_data.update(close_chunk)
                 oi_data.update(oi_chunk)
                 failed_symbols.extend(failed_chunk)
@@ -234,14 +241,14 @@ def fetch_data_individual(tickers, start_date, end_date):
                 print(f"    ⚠️ Worker error: {e}", flush=True)
                 failed += 1
 
-    # ========== 1️⃣ RETRY PASS FOR FAILED SYMBOLS ==========
+    # ===== RETRY PASS FOR FAILED SYMBOLS =====
     if failed_symbols:
-        failed_symbols = sorted(set(failed_symbols))  # unique
+        failed_symbols = sorted(set(failed_symbols))
         print(f"\n    🔄 Retrying {len(failed_symbols)} unique failed symbols...", flush=True)
         print("    ⏳ Cooling down for 10 seconds...", flush=True)
         time.sleep(10)
 
-        api = AngelAPI()  # same singleton
+        api = AngelAPI()
         retry_success = 0
 
         for symbol in failed_symbols:
@@ -254,7 +261,10 @@ def fetch_data_individual(tickers, start_date, end_date):
                 )
                 if df is not None and not df.empty and len(df) > 20:
                     close_data[symbol] = df['close']
-                    oi_data[symbol] = pd.Series([0] * len(df), index=df.index)
+                    if 'volume' in df.columns:
+                        oi_data[symbol] = df['volume']
+                    else:
+                        oi_data[symbol] = pd.Series([0] * len(df), index=df.index)
                     print(f"    ✅ Retry SUCCESS: {symbol} ({len(df)} rows)", flush=True)
                     retry_success += 1
                 else:
@@ -263,9 +273,7 @@ def fetch_data_individual(tickers, start_date, end_date):
                 print(f"    ❌ Retry error {symbol}: {str(e)[:50]}", flush=True)
 
         successful += retry_success
-        # ========== 2️⃣ COUNT FIX ==========
         failed = total - successful
-        # ===================================
 
         print(f"    📊 Retry summary: {retry_success} recovered, {len(failed_symbols) - retry_success} still failed", flush=True)
 
@@ -296,7 +304,7 @@ analyzer = PairAnalyzer()
 
 def main():
     print("=" * 80, flush=True)
-    print("🚀 PROFESSIONAL PAIR TRADING SCANNER V19 - FULL DEBUG", flush=True)
+    print("🚀 PROFESSIONAL PAIR TRADING SCANNER V20 - OPTIMIZED", flush=True)
     print("=" * 80, flush=True)
     print(f"📋 FILTERS:", flush=True)
     print(f"   • Sector filter: ON", flush=True)
@@ -305,13 +313,21 @@ def main():
     print(f"   • Cointegration p ≤ {COINTEGRATION_THRESHOLD}", flush=True)
     print(f"   • Beta ({BETA_MIN}-{BETA_MAX})", flush=True)
     print(f"   • ADF p ≤ {ADF_THRESHOLD}", flush=True)
+    print(f"   • Hurst < {HURST_THRESHOLD}", flush=True)                      # 🔥 NEW
+    print(f"   • Half-Life ({HALF_LIFE_MIN}-{HALF_LIFE_MAX} days)", flush=True)  # 🔥 NEW
     print(f"   • Volatility ≤ {VOLATILITY_THRESHOLD}", flush=True)
+    print(f"   • Min Liquidity ≥ {MIN_LIQUIDITY:,}", flush=True)              # 🔥 NEW
     print(f"   • Net Score ≥ {MIN_NET_SCORE}", flush=True)
     print(f"   • Z-Score ≥ ±{ZSCORE_ENTRY} for entry", flush=True)
     print("=" * 80, flush=True)
 
+    t_start = time.time()
+
     print(f"\n📥 Fetching Futures data...", flush=True)
     close_prices, oi_data = fetch_data_individual(TICKERS, START_DATE, END_DATE)
+
+    t_fetch_done = time.time()
+    print(f"    ⏱️ Data fetch took: {(t_fetch_done - t_start):.1f}s ({(t_fetch_done - t_start)/60:.1f} min)", flush=True)
 
     if close_prices.empty:
         print("❌ No data available", flush=True)
@@ -328,49 +344,59 @@ def main():
     print(f"📊 Loaded Stocks   : {len(loaded)}", flush=True)
     print(f"📊 Missing Stocks  : {len(missing)}", flush=True)
 
-    # ========== 4️⃣ MISSING SYMBOLS TRUNCATED ==========
     if missing:
         print("❌ Missing Symbols (first 20):", flush=True)
         for s in missing[:20]:
             print(f"   - {s}", flush=True)
         if len(missing) > 20:
             print(f"   ... and {len(missing) - 20} more", flush=True)
-    # ====================================================
 
-    # ========== 🔥 FIX 1: SORTED TICKERS ==========
     tickers = sorted(close_prices.columns.tolist())
-    # ==============================================
 
     if len(tickers) < 2:
         print("❌ Need at least 2 stocks", flush=True)
         return
 
-    # ========== 🔥 FIX 2: SAFE PAIR GENERATION (SORTED + DUPLICATE REMOVAL) ==========
-    pair_set = set()
+    # ========== 🔥 SECTOR-BASED PRE-FILTERING (Major Speed Boost) ==========
+    print(f"\n🔍 Building sector groups for pre-filtering...", flush=True)
+    from collections import defaultdict
+
+    sector_groups = defaultdict(list)
+    for ticker in tickers:
+        sector = get_sector(ticker + ".NS")
+        if sector and sector != "UNKNOWN":
+            sector_groups[sector].append(ticker)
+
     pairs = []
-    for i in range(len(tickers)):
-        for j in range(i + 1, len(tickers)):
-            t1, t2 = sorted([tickers[i], tickers[j]])
-            if (t1, t2) not in pair_set:
-                pair_set.add((t1, t2))
-                pairs.append((t1, t2))
+    pair_set = set()
+    for sector, stocks_in_sector in sector_groups.items():
+        for i in range(len(stocks_in_sector)):
+            for j in range(i + 1, len(stocks_in_sector)):
+                t1, t2 = sorted([stocks_in_sector[i], stocks_in_sector[j]])
+                if (t1, t2) not in pair_set:
+                    pair_set.add((t1, t2))
+                    pairs.append((t1, t2))
+
     total_pairs = len(pairs)
-    # =================================================================================
+    print(f"✅ Sector pre-filter applied: {total_pairs:,} pairs (within same sector only)", flush=True)
+    # ========================================================================
 
     print(f"\n🔍 Scanning {total_pairs:,} pairs...", flush=True)
+
+    t_scan_start = time.time()
 
     results = []
     counts = {
         'Sector': 0, 'Length': 0, 'Correlation': 0, 'RollCorr': 0,
-        'Cointegration': 0, 'Beta': 0, 'ADF': 0, 'Volatility': 0,
-        'NetScore': 0, 'Passed': 0
+        'Cointegration': 0, 'Beta': 0, 'ADF': 0,
+        'Hurst': 0, 'HalfLife': 0, 'Liquidity': 0,          # 🔥 NEW keys
+        'Volatility': 0, 'NetScore': 0, 'Error': 0,         # 🔥 Error added
+        'Passed': 0
     }
 
-    # ========== 6️⃣ PAIR PROGRESS: 1000 → 500 ==========
     for i, (t1, t2) in enumerate(pairs):
         if (i+1) % 500 == 0:
             print(f"    Processing pair {i+1}/{total_pairs}...", flush=True)
-        # =================================================
 
         result, stage = analyzer.analyze_pair(t1, t2, close_prices, oi_data)
 
@@ -380,29 +406,32 @@ def main():
         else:
             if stage in counts:
                 counts[stage] += 1
-            elif stage == 'Sector':
-                counts['Sector'] += 1
-            elif stage in ['Length', 'Correlation', 'RollCorr', 'Cointegration', 'Beta', 'ADF', 'Volatility', 'NetScore']:
-                counts[stage] += 1
             else:
-                counts['Length'] += 1
+                counts['Error'] += 1  # 🔥 Unknown stage fallback to Error
+
+    t_scan_done = time.time()
 
     print("\n" + "="*60, flush=True)
     print("📊 FILTER-WISE PAIR COUNT REPORT:", flush=True)
     print("="*60, flush=True)
-    print(f"🔄 Total pairs tested              : {total_pairs:,}", flush=True)
-    print(f"❌ Failed at Sector                : {counts['Sector']:,}", flush=True)
-    print(f"❌ Failed at Length/Data           : {counts['Length']:,}", flush=True)
-    print(f"❌ Failed at Correlation (≥{CORRELATION_THRESHOLD})   : {counts['Correlation']:,}", flush=True)
-    print(f"❌ Failed at Rolling Corr (≥0.50)  : {counts['RollCorr']:,}", flush=True)
-    print(f"❌ Failed at Cointegration (p≤{COINTEGRATION_THRESHOLD}): {counts['Cointegration']:,}", flush=True)
-    print(f"❌ Failed at Beta (0.5-1.5)        : {counts['Beta']:,}", flush=True)
-    print(f"❌ Failed at ADF (p≤0.10)          : {counts['ADF']:,}", flush=True)
-    print(f"❌ Failed at Volatility (≤0.60)    : {counts['Volatility']:,}", flush=True)
-    print(f"❌ Failed at Net Score (≥{MIN_NET_SCORE})   : {counts['NetScore']:,}", flush=True)
+    print(f"🔄 Total pairs tested (same sector)  : {total_pairs:,}", flush=True)
+    print(f"❌ Failed at Sector                   : {counts['Sector']:,}", flush=True)
+    print(f"❌ Failed at Length/Data              : {counts['Length']:,}", flush=True)
+    print(f"❌ Failed at Correlation (≥{CORRELATION_THRESHOLD})      : {counts['Correlation']:,}", flush=True)
+    print(f"❌ Failed at Rolling Corr (≥0.50)     : {counts['RollCorr']:,}", flush=True)
+    print(f"❌ Failed at Cointegration (p≤{COINTEGRATION_THRESHOLD}) : {counts['Cointegration']:,}", flush=True)
+    print(f"❌ Failed at Beta (0.5-1.5)           : {counts['Beta']:,}", flush=True)
+    print(f"❌ Failed at ADF (p≤0.10)             : {counts['ADF']:,}", flush=True)
+    print(f"❌ Failed at Hurst (<{HURST_THRESHOLD})         : {counts['Hurst']:,}", flush=True)       # 🔥 NEW
+    print(f"❌ Failed at Half-Life ({HALF_LIFE_MIN}-{HALF_LIFE_MAX}d)    : {counts['HalfLife']:,}", flush=True)  # 🔥 NEW
+    print(f"❌ Failed at Liquidity (≥{MIN_LIQUIDITY:,})  : {counts['Liquidity']:,}", flush=True)  # 🔥 NEW
+    print(f"❌ Failed at Volatility (≤0.60)       : {counts['Volatility']:,}", flush=True)
+    print(f"❌ Failed at Net Score (≥{MIN_NET_SCORE})       : {counts['NetScore']:,}", flush=True)
+    print(f"❌ Errors (exceptions)                : {counts['Error']:,}", flush=True)        # 🔥 NEW
     print("-" * 60, flush=True)
-    print(f"✅ QUALIFIED PAIRS                  : {counts['Passed']:,}", flush=True)
+    print(f"✅ QUALIFIED PAIRS                     : {counts['Passed']:,}", flush=True)
     print("="*60, flush=True)
+    print(f"⏱️ Pair scanning took: {(t_scan_done - t_scan_start):.1f}s ({(t_scan_done - t_scan_start)/60:.1f} min)", flush=True)
 
     df = pd.DataFrame(results)
 
@@ -420,10 +449,10 @@ def main():
             'Hurst_Score', 'CADF_Score',
             'Hurst', 'CADF_Confidence', 'Correlation',
             'Rolling_Correlation', 'Cointegration_PValue',
-            'ADF_Statistic', 'ADF_PValue', 'Beta', 'Half_Life',
+            'ADF_Statistic', 'ADF_PValue', 'Beta', 'Alpha', 'Half_Life',
             'Position_Size', 'Volatility',
             'Spread', 'Rolling_Mean', 'Rolling_Std',
-            'ZScore_Percentile',
+            'ZScore_Percentile', 'OI_1', 'OI_2',
             'ZScore_Window', 'Min_Net_Score_Required', 'ZScore_Entry_Threshold'
         ]
 
@@ -459,6 +488,8 @@ def main():
     else:
         print("    ⚠️ No pairs found", flush=True)
 
+    t_end = time.time()
+
     print("\n" + "=" * 80, flush=True)
     print("✅ SCAN COMPLETE!", flush=True)
     print(f"    Pairs tested: {total_pairs:,}", flush=True)
@@ -466,6 +497,9 @@ def main():
     if not df.empty:
         print(f"    ENTRY PAIRS: {len(df[df['Entry_Status'] == '✅ ENTRY']):,}", flush=True)
         print(f"    WAIT PAIRS: {len(df[df['Entry_Status'] == '⏳ WAIT']):,}", flush=True)
+    print(f"\n⏱️ TOTAL TIME: {(t_end - t_start):.1f}s ({(t_end - t_start)/60:.1f} min)", flush=True)
+    print(f"    Data Fetch: {(t_fetch_done - t_start):.1f}s", flush=True)
+    print(f"    Pair Scan:  {(t_scan_done - t_scan_start):.1f}s", flush=True)
     print("=" * 80, flush=True)
 
 if __name__ == "__main__":
