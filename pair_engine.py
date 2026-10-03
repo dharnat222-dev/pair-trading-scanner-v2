@@ -25,10 +25,10 @@ MIN_NET_SCORE = 3
 ZSCORE_ENTRY = 2.0
 ZSCORE_WINDOW = 30
 
-# 🔥 NEW PARAMETERS (Accuracy માટે)
+# NEW PARAMETERS (Accuracy માટે)
 HURST_THRESHOLD = 0.45            # હવે HARD FILTER નથી - ફક્ત reference માટે રાખ્યું
 HALF_LIFE_MIN = 1                 # દિવસ - ખૂબ ઝડપી = noise risk
-HALF_LIFE_MAX = 30                # 🔥 20 → 30 (થોડું loose - નાના sample size ને accommodate કરવા)
+HALF_LIFE_MAX = 30                # 20 → 30 (થોડું loose - નાના sample size ને accommodate કરવા)
 MIN_LIQUIDITY = 500000            # Daily avg volume (shares)
 
 # OI Threshold
@@ -80,7 +80,7 @@ def calculate_hurst(spread, max_lag=20):
     H < 0.5 = Mean Reverting (pairs trading માટે સારું)
     H = 0.5 = Random Walk
     H > 0.5 = Trending (pairs trading માટે ખરાબ)
-    
+
     NOTE: હવે આ hard filter નથી, ફક્ત scoring માટે વપરાય છે.
     નાના data samples (< 300 rows) પર Hurst noisy હોય છે,
     એટલે Cointegration + ADF test ને primary mean-reversion check તરીકે trust કરીએ છીએ.
@@ -89,16 +89,16 @@ def calculate_hurst(spread, max_lag=20):
     max_lag = min(max_lag, len(spread) // 2)
 
     if max_lag < 2:
-        return 0.5  # Insufficient data - neutral value
+        return 0.5
 
     lags = range(2, max_lag)
     tau = [np.std(np.subtract(spread[lag:], spread[:-lag])) for lag in lags]
-    tau = [t if t > 1e-10 else 1e-10 for t in tau]  # avoid log(0)
+    tau = [t if t > 1e-10 else 1e-10 for t in tau]
 
     try:
         poly = np.polyfit(np.log(list(lags)), np.log(tau), 1)
         hurst = poly[0] * 2.0
-        return max(0, min(1, hurst))  # Clip to [0,1] range
+        return max(0, min(1, hurst))
     except:
         return 0.5
 
@@ -123,10 +123,10 @@ def calculate_half_life(spread):
         theta = model.params[1]
 
         if theta >= 0:
-            return 999  # Not mean-reverting at all
+            return 999
 
         half_life = -np.log(2) / theta
-        return max(1, min(999, half_life))  # Sanity bounds
+        return max(1, min(999, half_life))
     except:
         return 999
 
@@ -146,8 +146,7 @@ class PairAnalyzer:
         self.zscore_window = ZSCORE_WINDOW
         self.oi_threshold = OI_THRESHOLD
 
-        # New filter thresholds
-        self.hurst_threshold = HURST_THRESHOLD     # Reference only (scoring માં વપરાય)
+        self.hurst_threshold = HURST_THRESHOLD
         self.half_life_min = HALF_LIFE_MIN
         self.half_life_max = HALF_LIFE_MAX
         self.min_liquidity = MIN_LIQUIDITY
@@ -160,7 +159,6 @@ class PairAnalyzer:
 
     def analyze_pair(self, ticker1, ticker2, close_prices, volume_data):
         try:
-            # ===== SECTOR CHECK =====
             sector1 = self._get_sector(ticker1 + ".NS")
             sector2 = self._get_sector(ticker2 + ".NS")
             if sector1 == "UNKNOWN" or sector2 == "UNKNOWN" or sector1 != sector2:
@@ -178,12 +176,10 @@ class PairAnalyzer:
             length = len(s1_clean)
             rolling_window = min(self.zscore_window, max(20, length // 2))
 
-            # ===== CORRELATION =====
             corr = np.corrcoef(s1_clean, s2_clean)[0, 1]
             if abs(corr) < self.correlation_threshold:
                 return None, "Correlation"
 
-            # ===== ROLLING CORRELATION =====
             if length > rolling_window:
                 last_roll_corr = np.corrcoef(
                     s1_clean[-rolling_window:],
@@ -195,7 +191,6 @@ class PairAnalyzer:
             else:
                 rolling_corr = corr
 
-            # ===== COINTEGRATION =====
             try:
                 coint_t, p_value, _ = coint(s1_clean, s2_clean)
                 if p_value > self.cointegration_threshold:
@@ -203,20 +198,18 @@ class PairAnalyzer:
             except:
                 return None, "Cointegration"
 
-            # ===== PROPER OLS BETA + INTERCEPT =====
             try:
                 X = sm.add_constant(s1_clean)
                 model = sm.OLS(s2_clean, X).fit()
                 alpha = model.params[0]
                 beta = model.params[1]
-                spread = model.resid  # Residual spread (proper hedge ratio)
+                spread = model.resid
             except:
                 return None, "Beta"
 
             if beta < self.beta_min or beta > self.beta_max:
                 return None, "Beta"
 
-            # ===== ADF TEST =====
             try:
                 adf_result = adfuller(spread, autolag='AIC')
                 adf_p = adf_result[1]
@@ -225,24 +218,18 @@ class PairAnalyzer:
             except:
                 return None, "ADF"
 
-            # ===== 🔥 HURST EXPONENT (SOFT - calculate only, NOT hard filter) =====
-            # Cointegration + ADF પહેલેથી mean-reversion confirm કરે છે.
-            # નાના sample size (269 rows) પર Hurst ખૂબ noisy છે, એટલે hard reject નથી કરતા.
-            # Hurst ફક્ત Net_Score weight તરીકે વપરાશે (નીચે calculate_net_score માં).
+            # HURST EXPONENT (SOFT - calculate only, NOT hard filter)
             hurst = calculate_hurst(spread)
-            # 🔥 NO FILTER HERE - જૂનો "if hurst >= threshold: return None" REMOVED
 
-            # ===== HALF-LIFE FILTER (થોડું loose - 1 to 30 days) =====
+            # HALF-LIFE FILTER (loose - 1 to 30 days)
             half_life = calculate_half_life(spread)
             if half_life < self.half_life_min or half_life > self.half_life_max:
                 return None, "HalfLife"
 
-            # ===== VOLATILITY =====
             spread_vol = np.std(spread) / (np.mean(np.abs(spread)) + 1e-6)
             if spread_vol > self.volatility_threshold:
                 return None, "Volatility"
 
-            # ===== LIQUIDITY FILTER (Real Volume) =====
             oi1, oi2 = 0, 0
             if ticker1 in volume_data.columns and ticker2 in volume_data.columns:
                 oi1 = volume_data[ticker1].tail(20).mean()
@@ -250,7 +237,6 @@ class PairAnalyzer:
                 if oi1 < self.min_liquidity or oi2 < self.min_liquidity:
                     return None, "Liquidity"
 
-            # ===== ROLLING Z-SCORE (NOT FULL PERIOD) =====
             if length >= rolling_window:
                 recent_spread = spread[-rolling_window:]
             else:
@@ -270,14 +256,12 @@ class PairAnalyzer:
             else:
                 action1, action2 = ("SELL", "BUY") if z_score > 0 else ("BUY", "SELL")
 
-            # ===== NET SCORE (Hurst + Half-Life included as scoring factors) =====
             net_score = self.calculate_net_score(
                 corr, p_value, adf_p, beta, spread_vol, length, z_score, hurst, half_life
             )
             if net_score < self.min_net_score:
                 return None, "NetScore"
 
-            # ===== DYNAMIC HURST SCORE (real calculation now) =====
             hurst_score = max(0, (1 - hurst * 2)) * 100
 
             result = {
@@ -296,15 +280,15 @@ class PairAnalyzer:
                 'ADF_PValue': adf_p,
                 'Beta': beta,
                 'Alpha': alpha,
-                'Half_Life': half_life,              # REAL VALUE
+                'Half_Life': half_life,
                 'Volatility': spread_vol,
                 'Spread': current_spread,
                 'Rolling_Mean': spread_mean,
                 'Rolling_Std': spread_std,
                 'ZScore_Percentile': stats.percentileofscore(recent_spread, current_spread) / 100,
                 'Net_Score': net_score,
-                'Hurst': hurst,                      # REAL VALUE
-                'Hurst_Score': hurst_score,           # DYNAMIC
+                'Hurst': hurst,
+                'Hurst_Score': hurst_score,
                 'CADF_Confidence': 1 - adf_p,
                 'CADF_Score': min(100, (1 - adf_p) * 100),
                 'OI_1': oi1,
@@ -322,7 +306,6 @@ class PairAnalyzer:
     def calculate_net_score(self, corr, coint_p, adf_p, beta, vol, length, z_score, hurst, half_life):
         score = 0
 
-        # Correlation (max 20)
         if abs(corr) >= 0.8:
             score += 20
         elif abs(corr) >= 0.7:
@@ -332,7 +315,6 @@ class PairAnalyzer:
         else:
             score += 8
 
-        # Cointegration (max 15)
         if coint_p <= 0.01:
             score += 15
         elif coint_p <= 0.03:
@@ -342,7 +324,6 @@ class PairAnalyzer:
         elif coint_p <= 0.15:
             score += 4
 
-        # ADF (max 15)
         if adf_p <= 0.01:
             score += 15
         elif adf_p <= 0.05:
@@ -350,7 +331,6 @@ class PairAnalyzer:
         elif adf_p <= 0.10:
             score += 8
 
-        # Beta (max 12)
         if 0.8 <= beta <= 1.2:
             score += 12
         elif 0.6 <= beta <= 1.4:
@@ -358,7 +338,6 @@ class PairAnalyzer:
         else:
             score += 4
 
-        # Volatility (max 8)
         if vol <= 0.30:
             score += 8
         elif vol <= 0.45:
@@ -366,7 +345,6 @@ class PairAnalyzer:
         else:
             score += 2
 
-        # Z-Score strength (max 8)
         if abs(z_score) >= 2.5:
             score += 8
         elif abs(z_score) >= 2.0:
@@ -374,8 +352,6 @@ class PairAnalyzer:
         elif abs(z_score) >= 1.5:
             score += 3
 
-        # 🔥 Hurst scoring (max 12) - BONUS points, no rejection
-        # Lower hurst = stronger mean reversion = more points
         if hurst <= 0.3:
             score += 12
         elif hurst <= 0.4:
@@ -385,9 +361,8 @@ class PairAnalyzer:
         elif hurst <= 0.6:
             score += 3
         else:
-            score += 0   # Trending spread - 0 bonus (પણ reject નહિ)
+            score += 0
 
-        # Half-life scoring (max 10) - sweet spot = 3-10 days
         if 3 <= half_life <= 10:
             score += 10
         elif 1 <= half_life <= 20:
