@@ -20,7 +20,7 @@ COINTEGRATION_THRESHOLD = 0.15
 BETA_MIN = 0.5
 BETA_MAX = 1.5
 ADF_THRESHOLD = 0.10
-VOLATILITY_THRESHOLD = 0.08        # 🔥 0.60 → 0.08 (Price-relative scale માટે recalibrate)
+VOLATILITY_THRESHOLD = 0.08
 MIN_NET_SCORE = 3
 ZSCORE_ENTRY = 2.0
 ZSCORE_WINDOW = 30
@@ -28,7 +28,12 @@ ZSCORE_WINDOW = 30
 HURST_THRESHOLD = 0.45
 HALF_LIFE_MIN = 1
 HALF_LIFE_MAX = 30
+
+# 🔥 LIQUIDITY: Hard filter TEMPORARILY DISABLED
+# કારણ: Volume data ની reliability હજુ verify નથી થઈ (angel_api.py માં check જરૂરી)
+# જ્યાં સુધી confirm ના થાય કે real volume fetch થાય છે, ત્યાં સુધી soft/informational રાખ્યું છે
 MIN_LIQUIDITY = 500000
+ENABLE_LIQUIDITY_FILTER = False   # 🔥 NEW: True કરવાથી hard filter પાછું ON થશે
 
 OI_THRESHOLD = 10000
 
@@ -134,6 +139,7 @@ class PairAnalyzer:
         self.half_life_min = HALF_LIFE_MIN
         self.half_life_max = HALF_LIFE_MAX
         self.min_liquidity = MIN_LIQUIDITY
+        self.enable_liquidity_filter = ENABLE_LIQUIDITY_FILTER   # 🔥 NEW
 
     def _get_sector(self, ticker):
         try:
@@ -202,29 +208,28 @@ class PairAnalyzer:
             except:
                 return None, "ADF"
 
-            # HURST EXPONENT (SOFT - calculate only, NOT hard filter)
             hurst = calculate_hurst(spread)
 
-            # HALF-LIFE FILTER
             half_life = calculate_half_life(spread)
             if half_life < self.half_life_min or half_life > self.half_life_max:
                 return None, "HalfLife"
 
-            # ===== 🔥 FIXED: VOLATILITY (Price-Relative, NOT spread-mean-relative) =====
-            # જૂનું formula spread ના પોતાના mean પર આધારિત હતું, જે OLS centered spread
-            # (mean≈0) સાથે ખોટું/અસ્થિર પરિણામ આપતું હતું.
-            # નવું formula: spread ની std ને stock ની actual price level સાથે compare કરે છે
             avg_price_level = np.mean(np.abs(s2_clean))
             spread_vol = np.std(spread) / (avg_price_level + 1e-6)
             if spread_vol > self.volatility_threshold:
                 return None, "Volatility"
 
+            # ===== 🔥 LIQUIDITY (SOFT - calculate only, hard filter OFF by default) =====
             oi1, oi2 = 0, 0
             if ticker1 in volume_data.columns and ticker2 in volume_data.columns:
                 oi1 = volume_data[ticker1].tail(20).mean()
                 oi2 = volume_data[ticker2].tail(20).mean()
-                if oi1 < self.min_liquidity or oi2 < self.min_liquidity:
-                    return None, "Liquidity"
+
+                # 🔥 Hard filter ફક્ત ત્યારે જ apply થશે જો ENABLE_LIQUIDITY_FILTER=True
+                # અત્યારે False છે કારણ કે volume data reliability verify નથી થઈ
+                if self.enable_liquidity_filter:
+                    if oi1 < self.min_liquidity or oi2 < self.min_liquidity:
+                        return None, "Liquidity"
 
             if length >= rolling_window:
                 recent_spread = spread[-rolling_window:]
@@ -327,7 +332,6 @@ class PairAnalyzer:
         else:
             score += 4
 
-        # 🔥 FIXED: Volatility scoring - નવા scale (0.08 max) પ્રમાણે adjust
         if vol <= 0.03:
             score += 8
         elif vol <= 0.05:
