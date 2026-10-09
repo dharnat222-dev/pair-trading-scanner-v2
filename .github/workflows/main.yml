@@ -4,7 +4,7 @@ on:
   push:
     branches: [ main, master ]
   schedule:
-    - cron: '50 3,5,7,9 * * 1-5'
+    - cron: '0 3,5,7,9 * * 1-5'
   workflow_dispatch:
 
 jobs:
