@@ -4,7 +4,7 @@ on:
   push:
     branches: [ main, master ]
   schedule:
-    - cron: '0 3,5,7,9 * * 1-5'
+    - cron: '53 8 * * 1-5'
   workflow_dispatch:
 
 jobs:
@@ -26,7 +26,6 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      # ========== TEST SMARTAPI (FIXED) ==========
       - name: Test SmartAPI
         run: |
           echo "🔍 Testing SmartAPI imports..."
@@ -34,7 +33,6 @@ jobs:
           python -c "import sys; sys.path.insert(0, '.'); exec('try:\n from smartapi import SmartConnect\n print(\"✅ smartapi OK\")\nexcept ImportError:\n print(\"❌ smartapi failed\")')"
           pip show smartapi-python || echo "⚠️ smartapi-python not installed"
 
-      # ========== GITHUB CACHE FOR ANGEL DATA ==========
       - name: Restore Angel Cache
         id: cache-restore
         uses: actions/cache@v4
@@ -44,7 +42,6 @@ jobs:
             token_cache.json
           key: angel-cache-${{ runner.os }}
           save-always: true
-      # =================================================
 
       - name: Run Scanner (Angel One API)
         env:
