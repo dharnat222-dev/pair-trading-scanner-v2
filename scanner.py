@@ -1,4 +1,3 @@
-
 """
 Professional Pair Trading Scanner V22
 Original PairAnalyzer strategy retained; one combined Telegram report per run.
@@ -7,6 +6,9 @@ import os, time, zipfile, threading, warnings, concurrent.futures, requests
 import pandas as pd
 import numpy as np
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+IST = ZoneInfo("Asia/Kolkata")
 
 warnings.filterwarnings("ignore")
 from pair_engine import *
@@ -95,7 +97,7 @@ def build_telegram_report(df_entry, df_wait, status="COMPLETE"):
     n_wait = 0 if df_wait is None else len(df_wait)
     header = (
         "PAIR TRADING DAILY REPORT\n"
-        f"Date: {datetime.now().strftime('%d-%b-%Y %I:%M %p')}\n"
+        f"Date: {datetime.now(IST).strftime('%d-%b-%Y %I:%M %p')}\n"
         f"Status: {status}\nENTRY: {n_entry} | WAITING: {n_wait}\n"
         "================================\n\n"
     )
@@ -180,8 +182,8 @@ def get_ticker_universe():
 
 
 TICKERS = get_ticker_universe()
-START_DATE = (datetime.now() - timedelta(days=365)).strftime("%Y-%m-%d")
-END_DATE = datetime.now().strftime("%Y-%m-%d")
+START_DATE = (datetime.now(IST) - timedelta(days=365)).strftime("%Y-%m-%d")
+END_DATE = datetime.now(IST).strftime("%Y-%m-%d")
 
 
 # ==========================================================
