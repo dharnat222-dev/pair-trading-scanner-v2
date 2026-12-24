@@ -10,11 +10,16 @@ Professional Pair Trading Backtester V17.2 - PNL BASED EXITS (SL=15000)
 
 import pandas as pd
 import numpy as np
-import yfinance as yf
 from datetime import datetime, timedelta
 import os
 import warnings
 warnings.filterwarnings('ignore')
+from angel_api import AngelAPI
+from futures_validation import (
+    IncompleteFuturesDataError,
+    validate_contract_identity,
+    validate_coverage,
+)
 
 # ==================== IMPORT FROM PAIR ENGINE ====================
 try:
@@ -114,36 +119,93 @@ except ImportError:
 
 # ==================== DATA FETCHING ====================
 def fetch_historical_data(tickers, start_date, end_date):
-    print(f"📥 Downloading data from {start_date} to {end_date}...")
+    print(f"📥 Fetching NFO FUTSTK data from {start_date} to {end_date}...")
     close_data = {}
     volume_data = {}
+    trading_calendar = None
+    start = pd.Timestamp(start_date).date()
+    end = pd.Timestamp(end_date).date()
+    api = AngelAPI()
     total = len(tickers)
     for i, ticker in enumerate(tickers, 1):
-        try:
-            stock = yf.Ticker(ticker)
-            hist = stock.history(start=start_date, end=end_date, interval="1d")
-            if not hist.empty and len(hist) > 50:
-                clean = ticker.replace('.NS', '')
-                close_data[clean] = hist['Close']
-                volume_data[clean] = hist['Volume']
-            if i % 20 == 0:
-                print(f"    Downloaded {i}/{total} stocks ({len(close_data)} successful)")
-        except:
-            continue
-    print(f"    ✅ Loaded {len(close_data)} stocks")
-    
+        clean = ticker.replace('.NS', '')
+        history = api.get_historical_data(
+            clean,
+            interval="ONE_DAY",
+            start_date=start,
+            end_date=end,
+        )
+        if history is None or history.empty:
+            raise IncompleteFuturesDataError(
+                f"{clean}: no verified NFO FUTSTK history returned"
+            )
+        metadata = history.attrs
+        contracts = metadata.get("contracts")
+        if (
+            metadata.get("verified") is not True
+            or metadata.get("source") != "angel-one"
+            or metadata.get("exchange") != "NFO"
+            or metadata.get("instrumenttype") != "FUTSTK"
+            or metadata.get("underlying") != clean
+            or metadata.get("start_date") != start.isoformat()
+            or metadata.get("end_date") != end.isoformat()
+            or not isinstance(contracts, list)
+            or not contracts
+            or not all(
+                validate_contract_identity(contract, clean)
+                for contract in contracts
+            )
+            or not isinstance(metadata.get("trading_holidays"), list)
+        ):
+            raise IncompleteFuturesDataError(
+                f"{clean}: unverified or non-FUTSTK history rejected"
+            )
+        holidays = metadata.get("trading_holidays", [])
+        current_calendar = tuple(holidays)
+        if trading_calendar is None:
+            trading_calendar = current_calendar
+        elif current_calendar != trading_calendar:
+            raise IncompleteFuturesDataError(
+                "Backtest futures histories use inconsistent trading calendars"
+            )
+        missing = validate_coverage(history.index, start, end, holidays)
+        if missing:
+            dates = ", ".join(day.isoformat() for day in missing[:10])
+            raise IncompleteFuturesDataError(
+                f"{clean}: incomplete history; missing sessions: {dates}"
+            )
+        if not {"close", "volume"}.issubset(history.columns):
+            raise IncompleteFuturesDataError(
+                f"{clean}: required close/volume columns are missing"
+            )
+        if (
+            not np.isfinite(history["close"]).all()
+            or (history["close"] <= 0).any()
+            or not np.isfinite(history["volume"]).all()
+        ):
+            raise IncompleteFuturesDataError(
+                f"{clean}: non-finite or invalid close/volume data"
+            )
+        close_data[clean] = history["close"]
+        volume_data[clean] = history["volume"]
+        if i % 20 == 0:
+            print(f"    Downloaded {i}/{total} verified futures histories")
+
     close_df = pd.DataFrame(close_data)
     volume_df = pd.DataFrame(volume_data)
-    
-    min_data_points = int(len(close_df.index) * 0.6) if len(close_df.index) > 0 else 100
-    close_df = close_df.dropna(thresh=min_data_points, axis=1)
-    volume_df = volume_df.dropna(thresh=min_data_points, axis=1)
-    
-    common_idx = close_df.index.intersection(volume_df.index)
-    if len(common_idx) > 0:
-        close_df = close_df.loc[common_idx]
-        volume_df = volume_df.loc[common_idx]
-    
+    expected = validate_coverage(
+        close_df.index, start, end, trading_calendar or ()
+    )
+    if expected:
+        raise IncompleteFuturesDataError(
+            "Backtest futures calendar is incomplete: "
+            + ", ".join(day.isoformat() for day in expected[:10])
+        )
+    if close_df.isna().any().any() or volume_df.isna().any().any():
+        raise IncompleteFuturesDataError(
+            "Backtest futures matrix contains missing close or volume values"
+        )
+
     print(f"    ✅ Final: {len(close_df.columns)} stocks over {len(close_df)} days")
     return close_df, volume_df
 
@@ -191,7 +253,7 @@ def run_backtest():
     print(f"   • Years: {BACKTEST_YEARS}")
     print("=" * 80)
 
-    end_date = datetime.now()
+    end_date = datetime.now() - timedelta(days=1)
     start_date = end_date - timedelta(days=365*BACKTEST_YEARS)
 
     close_df, volume_df = fetch_historical_data(TICKERS, start_date.strftime("%Y-%m-%d"), end_date.strftime("%Y-%m-%d"))

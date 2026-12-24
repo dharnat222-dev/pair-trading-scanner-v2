@@ -18,11 +18,21 @@ import time
 import threading
 import pyotp
 import requests
+import numpy as np
 import pandas as pd
 import pathlib
 
 from datetime import datetime, timedelta
 from SmartApi import SmartConnect
+
+from futures_validation import (
+    IncompleteFuturesDataError,
+    normalize_underlying,
+    retry_incomplete_chunk,
+    validate_contract_identity,
+    validate_coverage,
+    validate_rollover_overlap,
+)
 
 
 # ==========================================================
@@ -38,6 +48,9 @@ MAX_RETRIES = 5
 RETRY_BASE_SECONDS = 5
 RETRY_MAX_SECONDS = 60
 RATE_LIMIT_ERROR_CODES = {"AB1021"}
+HISTORY_CHUNK_DAYS = 90
+INCOMPLETE_CHUNK_RETRIES = 2
+FUTURES_CONTRACT_ARCHIVE = os.path.join(CACHE_DIR, "futures_contract_history.json")
 
 pathlib.Path(CACHE_DIR).mkdir(exist_ok=True)
 
@@ -186,6 +199,7 @@ class AngelAPI:
                 self.token_map = {}
                 self.cash_token_map = {}
                 self.futures_token_map = {}
+                self.futures_contract_history = {}
 
                 self.is_login = False
                 self.login()
@@ -237,6 +251,44 @@ class AngelAPI:
     # SCRIP MASTER CACHE
     # ======================================================
 
+    def _load_futures_contract_history(self):
+        try:
+            with open(FUTURES_CONTRACT_ARCHIVE, "r") as file:
+                records = json.load(file)
+            if not isinstance(records, list):
+                raise ValueError("Futures contract archive must be a list")
+            if any(
+                not isinstance(item, dict)
+                or not item.get("symbol")
+                or not item.get("token")
+                or not validate_contract_identity(item, item.get("underlying"))
+                for item in records
+            ):
+                raise ValueError("Futures contract archive contains invalid contracts")
+            self.futures_contract_history = {
+                (item["symbol"], item["token"]): item
+                for item in records
+            }
+        except FileNotFoundError:
+            self.futures_contract_history = {}
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            raise ValueError(f"Invalid futures contract archive: {exc}") from exc
+
+    def _save_futures_contract_history(self):
+        os.makedirs(CACHE_DIR, exist_ok=True)
+        records = sorted(
+            self.futures_contract_history.values(),
+            key=lambda item: (item["underlying"], item["expiry"], item["symbol"])
+        )
+        temp_file = FUTURES_CONTRACT_ARCHIVE + ".tmp"
+        with open(temp_file, "w") as file:
+            json.dump(records, file, indent=2)
+        os.replace(temp_file, FUTURES_CONTRACT_ARCHIVE)
+
+    def _remember_contract(self, contract):
+        key = (contract["symbol"], contract["token"])
+        self.futures_contract_history[key] = contract
+
     def _load_master_cache(self):
         if not os.path.exists(MASTER_CACHE_FILE):
             return False
@@ -270,10 +322,21 @@ class AngelAPI:
             if not isinstance(futures_map, dict) or not futures_map:
                 print("⚠️ Futures map empty or invalid. Refreshing.")
                 return False
+            for symbol, contract in futures_map.items():
+                if not isinstance(contract, dict) or not validate_contract_identity(
+                    {**contract, "symbol": symbol},
+                    contract.get("underlying"),
+                ):
+                    print("⚠️ Cached futures contract identity is incomplete. Refreshing.")
+                    return False
 
             self.token_map = token_map
             self.cash_token_map = cash_map
             self.futures_token_map = futures_map
+            self._load_futures_contract_history()
+            for symbol, contract in futures_map.items():
+                self._remember_contract({**contract, "symbol": symbol})
+            self._save_futures_contract_history()
 
             print(
                 "📂 Scrip Master loaded from cache:",
@@ -294,6 +357,7 @@ class AngelAPI:
         if self._load_master_cache():
             return True
 
+        self._load_futures_contract_history()
         print("📥 Downloading fresh Angel Scrip Master...")
 
         url = (
@@ -334,17 +398,23 @@ class AngelAPI:
                     continue
 
                 underlying = normalize_symbol(row.get("name", ""))
-                if not underlying:
-                    underlying = normalize_symbol(symbol)
-
-                self.futures_token_map[symbol] = {
+                contract = {
                     "token": str(token),
-                    "expiry": expiry.strftime("%d%b%Y").upper(),
-                    "underlying": underlying
+                    "symbol": symbol,
+                    "expiry": expiry.strftime("%Y-%m-%d"),
+                    "underlying": underlying,
+                    "exchange": exchange,
+                    "instrumenttype": "FUTSTK",
                 }
+                if not validate_contract_identity(contract, underlying):
+                    continue
+                self.futures_token_map[symbol] = contract
+                self._remember_contract(contract)
 
         if not self.futures_token_map:
             raise Exception("No FUTSTK contracts found in Scrip Master")
+
+        self._save_futures_contract_history()
 
         try:
             cache_data = {
@@ -386,8 +456,7 @@ class AngelAPI:
 
         for future_symbol, data in self.futures_token_map.items():
             try:
-                underlying = normalize_symbol(data.get("underlying", ""))
-                if underlying != symbol:
+                if not validate_contract_identity(data, symbol):
                     continue
 
                 expiry = parse_expiry(data.get("expiry"))
@@ -528,196 +597,346 @@ class AngelAPI:
         self,
         symbol,
         interval="ONE_DAY",
-        days=365
+        days=365,
+        start_date=None,
+        end_date=None,
     ):
         symbol = normalize_symbol(symbol)
+        if interval != "ONE_DAY":
+            raise ValueError("Verified futures history currently supports ONE_DAY only")
 
-        future = self.get_current_futures(symbol)
-        if not future:
-            print(f"❌ {symbol}: No active Futures contract. Skipping.")
-            return None
-
-        token = future["token"]
-        future_symbol = future["symbol"]
-        expiry = future["expiry"]
-
-        if not token:
-            print(f"❌ {symbol}: Futures token missing.")
-            return None
-
-        print(f"🚀 Using FUTURE: {future_symbol}")
-
-        cache_file = os.path.join(CACHE_DIR, f"{symbol}.csv")
-        metadata_file = os.path.join(CACHE_DIR, f"{symbol}.meta.json")
-
-        today = datetime.now().date()
-        df_existing = None
-        metadata = {}
-
-        if os.path.exists(cache_file):
-            try:
-                df_existing = pd.read_csv(
-                    cache_file,
-                    index_col=0,
-                    parse_dates=True
-                )
-                df_existing.index = pd.to_datetime(
-                    df_existing.index, errors="coerce"
-                )
-                df_existing = df_existing[~df_existing.index.isna()]
-                df_existing.sort_index(inplace=True)
-                print(
-                    f"📂 Cache found for {symbol}: "
-                    f"{len(df_existing)} rows"
-                )
-            except Exception as e:
-                print(f"⚠️ Cache read failed: {e}")
-                df_existing = None
-
-        if os.path.exists(metadata_file):
-            try:
-                with open(metadata_file, "r") as f:
-                    metadata = json.load(f)
-            except Exception:
-                metadata = {}
-
-        cached_token = metadata.get("token")
-        cached_interval = metadata.get("interval", "ONE_DAY")
-        cache_matches_contract = (
-            cached_token == str(token)
-            and cached_interval == str(interval)
+        end = pd.Timestamp(end_date).date() if end_date else (
+            datetime.now().date() - timedelta(days=1)
         )
+        start = pd.Timestamp(start_date).date() if start_date else (
+            end - timedelta(days=days)
+        )
+        if end < start:
+            raise ValueError("end_date must not be earlier than start_date")
 
-        if (
-            df_existing is not None
-            and not df_existing.empty
-            and not cache_matches_contract
-        ):
-            print(
-                f"🔄 {symbol}: Futures token/interval changed "
-                "or cache metadata missing. Old cache will not be reused."
-            )
-            df_existing = None
+        holidays_file = os.path.join(CACHE_DIR, "nfo_trading_holidays.json")
+        holidays = []
+        if os.path.exists(holidays_file):
+            with open(holidays_file, "r") as file:
+                holidays = json.load(file)
+            if not isinstance(holidays, list):
+                raise ValueError("NFO holiday calendar must be a JSON date list")
 
-        if (
-            df_existing is not None
-            and not df_existing.empty
-            and cache_matches_contract
-        ):
-            last_date = pd.Timestamp(df_existing.index[-1]).date()
-            age_days = (today - last_date).days
+        start_key = start.strftime("%Y%m%d")
+        end_key = end.strftime("%Y%m%d")
+        cache_stem = f"{symbol}_{interval}_{start_key}_{end_key}"
+        cache_file = os.path.join(CACHE_DIR, f"{cache_stem}.csv")
+        metadata_file = os.path.join(CACHE_DIR, f"{cache_stem}.meta.json")
 
-            if 0 <= age_days <= 3:
-                print(
-                    f"📂 Cache is up-to-date for {symbol} "
-                    f"(last: {last_date})"
-                )
-                return df_existing
+        if os.path.exists(cache_file) and os.path.exists(metadata_file):
+            try:
+                with open(metadata_file, "r") as file:
+                    metadata = json.load(file)
+                cached = pd.read_csv(cache_file, index_col=0, parse_dates=True)
+                cached_contracts = metadata.get("contracts", [])
+                if (
+                    metadata.get("verified") is True
+                    and metadata.get("source") == "angel-one"
+                    and metadata.get("exchange") == "NFO"
+                    and metadata.get("instrumenttype") == "FUTSTK"
+                    and metadata.get("underlying") == symbol
+                    and metadata.get("start_date") == start.isoformat()
+                    and metadata.get("end_date") == end.isoformat()
+                    and metadata.get("trading_holidays")
+                    == [str(day) for day in holidays]
+                    and isinstance(cached_contracts, list)
+                    and cached_contracts
+                    and all(
+                        validate_contract_identity(contract, symbol)
+                        for contract in cached_contracts
+                    )
+                    and {"open", "high", "low", "close", "volume"}.issubset(
+                        cached.columns
+                    )
+                    and np.isfinite(
+                        cached[
+                            ["open", "high", "low", "close", "volume"]
+                        ].to_numpy()
+                    ).all()
+                    and (cached["close"] > 0).all()
+                    and not validate_coverage(cached.index, start, end, holidays)
+                ):
+                    cached.attrs.update(metadata)
+                    return cached
+            except (OSError, ValueError, TypeError, json.JSONDecodeError):
+                pass
 
-            from_date = last_date - timedelta(days=1)
-            params = {
-                "exchange": "NFO",
-                "symboltoken": str(token),
-                "interval": interval,
-                "fromdate": from_date.strftime("%Y-%m-%d 09:15"),
-                "todate": datetime.now().strftime("%Y-%m-%d 15:30")
-            }
-
-            print(
-                f"🔄 Incremental fetch: {symbol} "
-                f"{from_date} to {today}"
-            )
-
-            df_new = self._fetch_candle_data(params, symbol)
-
-            if df_new is not None and not df_new.empty:
-                df_combined = pd.concat([df_existing, df_new])
-                df_combined = df_combined[
-                    ~df_combined.index.duplicated(keep="last")
+        self._load_futures_contract_history()
+        contracts = {
+            (contract["symbol"], str(contract["token"])): contract
+            for contract in (
+                list(self.futures_contract_history.values())
+                + [
+                    {**data, "symbol": future_symbol}
+                    for future_symbol, data in self.futures_token_map.items()
                 ]
-                df_combined.sort_index(inplace=True)
-                df_combined.to_csv(cache_file)
-
-                self._save_cache_metadata(
-                    metadata_file,
-                    token,
-                    future_symbol,
-                    expiry,
-                    interval
-                )
-
-                print(
-                    f"💾 Cache updated: {symbol} "
-                    f"(+{len(df_new)} rows)"
-                )
-                return df_combined
-
-            print(
-                f"⚠️ {symbol}: No new data. "
-                "Returning existing cache."
             )
-            return df_existing
-
-        print(f"🚀 Full historical fetch: {symbol}")
-
-        to_date = datetime.now()
-        from_date = to_date - timedelta(days=days)
-
-        params = {
-            "exchange": "NFO",
-            "symboltoken": str(token),
-            "interval": interval,
-            "fromdate": from_date.strftime("%Y-%m-%d 09:15"),
-            "todate": to_date.strftime("%Y-%m-%d 15:30")
+            if validate_contract_identity(contract, symbol)
+            and start <= pd.Timestamp(contract["expiry"]).date()
+            <= end + timedelta(days=90)
         }
-
-        df = self._fetch_candle_data(params, symbol)
-
-        if df is not None and not df.empty:
-            df.to_csv(cache_file)
-
-            self._save_cache_metadata(
-                metadata_file,
-                token,
-                future_symbol,
-                expiry,
-                interval
+        contracts = sorted(
+            contracts.values(),
+            key=lambda contract: (
+                pd.Timestamp(contract["expiry"]).date(),
+                contract["symbol"]
+            )
+        )
+        if not contracts:
+            raise IncompleteFuturesDataError(
+                f"{symbol}: no verified NFO FUTSTK contracts cover "
+                f"{start} through {end}; archived contract tokens are required"
             )
 
-            print(f"💾 Historical cache saved: {symbol}")
-            return df
+        def chunks(range_start=start, range_end=end):
+            chunk_start = range_start
+            while chunk_start <= range_end:
+                chunk_end = min(
+                    range_end,
+                    chunk_start + timedelta(days=HISTORY_CHUNK_DAYS - 1)
+                )
+                yield chunk_start, chunk_end
+                chunk_start = chunk_end + timedelta(days=1)
 
-        print(f"❌ {symbol}: Historical data fetch failed.")
-        return None
+        contract_frames = []
+        for contract in contracts:
+            contract_expiry = pd.Timestamp(contract["expiry"]).date()
+            contract_start = max(start, contract_expiry - timedelta(days=90))
+            contract_end = min(end, contract_expiry)
+            frames = []
+            for chunk_start, chunk_end in chunks(contract_start, contract_end):
+                request_end = min(chunk_end, contract_expiry)
+                params = {
+                    "exchange": "NFO",
+                    "symboltoken": str(contract["token"]),
+                    "interval": interval,
+                    "fromdate": chunk_start.strftime("%Y-%m-%d 09:15"),
+                    "todate": request_end.strftime("%Y-%m-%d 15:30")
+                }
+                frame = self._fetch_candle_data(params, contract["symbol"])
+                if frame is not None and not frame.empty:
+                    frame = frame.loc[
+                        (frame.index.date >= chunk_start)
+                        & (frame.index.date <= request_end)
+                    ].copy()
+                    frames.append(frame)
 
-    # ======================================================
-    # SAVE CACHE METADATA
-    # ======================================================
+            if frames:
+                frame = pd.concat(frames).sort_index()
+                frame = frame[~frame.index.duplicated(keep="last")]
+                if any(frame.index.date > contract_expiry):
+                    raise IncompleteFuturesDataError(
+                        f"{contract['symbol']}: candle date exceeds contract expiry"
+                    )
+                contract_frames.append((contract, frame))
+            elif start <= contract_expiry <= end:
+                raise IncompleteFuturesDataError(
+                    f"{contract['symbol']}: NFO FUTSTK contract returned no history"
+                )
 
-    def _save_cache_metadata(
-        self,
-        metadata_file,
-        token,
-        future_symbol,
-        expiry,
-        interval="ONE_DAY"
-    ):
-        try:
-            metadata = {
-                "token": str(token),
-                "future_symbol": future_symbol,
-                "expiry": expiry.strftime("%Y-%m-%d"),
-                "interval": str(interval),
-                "updated_at": datetime.now().isoformat()
-            }
+        if not contract_frames:
+            raise IncompleteFuturesDataError(f"{symbol}: no futures candles returned")
 
-            temp_file = metadata_file + ".tmp"
-            with open(temp_file, "w") as f:
-                json.dump(metadata, f, indent=2)
-            os.replace(temp_file, metadata_file)
+        # Retry missing interior chunk sessions against the combined futures
+        # calendar so ordinary exchange holidays do not trigger false retries.
+        all_observed_dates = sorted({
+            timestamp.date()
+            for _, frame in contract_frames
+            for timestamp in frame.index
+        })
+        for contract_index in range(len(contract_frames)):
+            contract, frame = contract_frames[contract_index]
+            first_date, last_date = frame.index[0].date(), frame.index[-1].date()
+            observed = set(frame.index.date)
+            contract_start = max(
+                start,
+                pd.Timestamp(contract["expiry"]).date() - timedelta(days=90)
+            )
+            contract_end = min(end, pd.Timestamp(contract["expiry"]).date())
+            for chunk_start, chunk_end in chunks(contract_start, contract_end):
+                expected_chunk = [
+                    day for day in all_observed_dates
+                    if chunk_start <= day <= chunk_end
+                    and first_date <= day <= last_date
+                ]
+                missing_chunk = [day for day in expected_chunk if day not in observed]
+                if not missing_chunk:
+                    continue
 
-        except Exception as e:
-            print(f"⚠️ Metadata save failed: {e}")
+                request_end = min(chunk_end, pd.Timestamp(contract["expiry"]).date())
+                if chunk_start > request_end:
+                    continue
+                params = {
+                    "exchange": "NFO",
+                    "symboltoken": str(contract["token"]),
+                    "interval": interval,
+                    "fromdate": chunk_start.strftime("%Y-%m-%d 09:15"),
+                    "todate": request_end.strftime("%Y-%m-%d 15:30")
+                }
+                try:
+                    retry_frame = retry_incomplete_chunk(
+                        lambda: self._fetch_candle_data(
+                            params, contract["symbol"]
+                        ),
+                        expected_chunk,
+                        attempts=INCOMPLETE_CHUNK_RETRIES,
+                    )
+                except IncompleteFuturesDataError as exc:
+                    missing_text = ", ".join(day.isoformat() for day in missing_chunk)
+                    raise IncompleteFuturesDataError(
+                        f"{contract['symbol']}: incomplete historical chunk "
+                        f"after {INCOMPLETE_CHUNK_RETRIES} retries; missing "
+                        f"{missing_text}"
+                    ) from exc
+                retry_frame = retry_frame.loc[
+                    (retry_frame.index.date >= chunk_start)
+                    & (retry_frame.index.date <= request_end)
+                ]
+                frame = pd.concat([frame, retry_frame])
+                frame = frame[
+                    ~frame.index.duplicated(keep="last")
+                ].sort_index()
+            contract_frames[contract_index] = (contract, frame)
+
+        coverage_dates = {
+            timestamp.date()
+            for _, frame in contract_frames
+            for timestamp in frame.index
+        }
+        missing = validate_coverage(coverage_dates, start, end, holidays)
+        if missing:
+            for chunk_start, chunk_end in chunks():
+                missing_chunk = [
+                    day for day in missing if chunk_start <= day <= chunk_end
+                ]
+                if not missing_chunk:
+                    continue
+                candidates = [
+                    (index, contract, frame)
+                    for index, (contract, frame) in enumerate(contract_frames)
+                    if pd.Timestamp(contract["expiry"]).date() >= missing_chunk[-1]
+                ]
+                if not candidates:
+                    continue
+                candidates.sort(
+                    key=lambda item: pd.Timestamp(item[1]["expiry"]).date()
+                )
+                for contract_index, contract, frame in candidates:
+                    request_end = min(
+                        chunk_end, pd.Timestamp(contract["expiry"]).date()
+                    )
+                    params = {
+                        "exchange": "NFO",
+                        "symboltoken": str(contract["token"]),
+                        "interval": interval,
+                        "fromdate": chunk_start.strftime("%Y-%m-%d 09:15"),
+                        "todate": request_end.strftime("%Y-%m-%d 15:30")
+                    }
+                    for _ in range(INCOMPLETE_CHUNK_RETRIES):
+                        retry_frame = self._fetch_candle_data(
+                            params, contract["symbol"]
+                        )
+                        if retry_frame is not None and not retry_frame.empty:
+                            retry_frame = retry_frame.loc[
+                                (retry_frame.index.date >= chunk_start)
+                                & (retry_frame.index.date <= request_end)
+                            ]
+                            frame = pd.concat([frame, retry_frame])
+                            frame = frame[
+                                ~frame.index.duplicated(keep="last")
+                            ].sort_index()
+                            contract_frames[contract_index] = (contract, frame)
+                            coverage_dates.update(retry_frame.index.date)
+                            missing = validate_coverage(
+                                coverage_dates, start, end, holidays
+                            )
+                        if not missing:
+                            break
+                    if not missing:
+                        break
+                if not missing:
+                    break
+
+        if missing:
+            missing_text = ", ".join(day.isoformat() for day in missing[:10])
+            suffix = "..." if len(missing) > 10 else ""
+            raise IncompleteFuturesDataError(
+                f"{symbol}: futures history does not cover {start} through {end}; "
+                f"missing sessions: {missing_text}{suffix}"
+            )
+
+        contract_frames.sort(
+            key=lambda entry: pd.Timestamp(entry[0]["expiry"]).date()
+        )
+        factors = [1.0] * len(contract_frames)
+        for index in range(len(contract_frames) - 2, -1, -1):
+            older = contract_frames[index][1]
+            newer = contract_frames[index + 1][1]
+            old_closes = {timestamp.date(): close for timestamp, close in older["close"].items()}
+            new_closes = {timestamp.date(): close for timestamp, close in newer["close"].items()}
+            _, ratio = validate_rollover_overlap(old_closes, new_closes)
+            factors[index] = factors[index + 1] * ratio
+
+        adjusted_frames = []
+        for factor, (_, frame) in zip(factors, contract_frames):
+            adjusted = frame.copy()
+            adjusted.index = pd.to_datetime(adjusted.index).normalize()
+            adjusted[["open", "high", "low", "close"]] *= factor
+            adjusted_frames.append(adjusted)
+
+        result = pd.concat(adjusted_frames).sort_index(kind="mergesort")
+        result = result[~result.index.duplicated(keep="last")]
+        if (
+            not np.isfinite(
+                result[["open", "high", "low", "close", "volume"]].to_numpy()
+            ).all()
+            or (result["close"] <= 0).any()
+        ):
+            raise IncompleteFuturesDataError(
+                f"{symbol}: futures data contains invalid OHLCV values"
+            )
+        missing = validate_coverage(result.index, start, end, holidays)
+        if missing:
+            raise IncompleteFuturesDataError(
+                f"{symbol}: stitched futures history has missing sessions"
+            )
+
+        metadata = {
+            "verified": True,
+            "source": "angel-one",
+            "exchange": "NFO",
+            "instrumenttype": "FUTSTK",
+            "underlying": symbol,
+            "interval": interval,
+            "start_date": start.isoformat(),
+            "end_date": end.isoformat(),
+            "trading_holidays": [str(day) for day in holidays],
+            "contracts": [
+                {
+                    "symbol": contract["symbol"],
+                    "token": str(contract["token"]),
+                    "expiry": str(contract["expiry"]),
+                    "underlying": symbol,
+                    "exchange": "NFO",
+                    "instrumenttype": "FUTSTK",
+                }
+                for contract, _ in contract_frames
+            ],
+            "updated_at": datetime.now().isoformat(),
+        }
+        result.attrs.update(metadata)
+        os.makedirs(CACHE_DIR, exist_ok=True)
+        result.to_csv(cache_file)
+        temp_file = metadata_file + ".tmp"
+        with open(temp_file, "w") as file:
+            json.dump(metadata, file, indent=2)
+        os.replace(temp_file, metadata_file)
+        return result
 
     # ======================================================
     # LOGOUT
