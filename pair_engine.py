@@ -17,8 +17,9 @@ except ImportError:
     def get_sector(ticker):
         return "UNKNOWN"
 
+
 # ==========================================================
-# CONFIGURATION
+# CONFIGURATION - ORIGINAL THRESHOLDS PRESERVED
 # ==========================================================
 
 MIN_DATA_POINTS = 60
@@ -48,6 +49,7 @@ MIN_LIQUIDITY = 500000
 ENABLE_LIQUIDITY_FILTER = False
 
 OI_THRESHOLD = 10000
+
 
 # ==========================================================
 # STATIC F&O STOCKS
@@ -94,6 +96,7 @@ BAD_TICKERS = [
     "ADANITRANS",
 ]
 
+
 # ==========================================================
 # HURST EXPONENT
 # ==========================================================
@@ -113,10 +116,16 @@ def calculate_hurst(spread, max_lag=20):
     tau = [max(value, 1e-10) for value in tau]
 
     try:
-        hurst = np.polyfit(np.log(list(lags)), np.log(tau), 1) * 2.0
+        slope = np.polyfit(
+            np.log(list(lags)),
+            np.log(tau),
+            1
+        )[0]
+        hurst = slope * 2.0
         return float(np.clip(hurst, 0, 1))
     except Exception:
         return 0.5
+
 
 # ==========================================================
 # HALF-LIFE
@@ -137,14 +146,17 @@ def calculate_half_life(spread):
             sm.add_constant(spread_lag)
         ).fit()
 
-        theta = float(model.params)
-        if theta >= 0:
+        params = np.asarray(model.params, dtype=float)
+        theta = float(params[1])
+
+        if not np.isfinite(theta) or theta >= 0:
             return 999
 
         half_life = -np.log(2) / theta
         return float(np.clip(half_life, 1, 999))
     except Exception:
         return 999
+
 
 # ==========================================================
 # PAIR ANALYZER
@@ -204,24 +216,39 @@ class PairAnalyzer:
             s2_clean = pair_data["s2"].to_numpy(dtype=float)
             length = len(pair_data)
 
+            if (
+                not np.all(np.isfinite(s1_clean))
+                or not np.all(np.isfinite(s2_clean))
+            ):
+                return None, "Length"
+
             rolling_window = min(
                 self.zscore_window,
                 max(20, length // 2),
             )
 
-            # 3. Correlation
-            corr = np.corrcoef(s1_clean, s2_clean)
-            if not np.isfinite(corr) or abs(corr) < self.correlation_threshold:
+            # 3. Correlation (extract scalar from 2x2 matrix)
+            corr = float(np.corrcoef(s1_clean, s2_clean)[0, 1])
+
+            if (
+                not np.isfinite(corr)
+                or abs(corr) < self.correlation_threshold
+            ):
                 return None, "Correlation"
 
             # 4. Rolling correlation
             if length > rolling_window:
-                last_roll_corr = np.corrcoef(
-                    s1_clean[-rolling_window:],
-                    s2_clean[-rolling_window:],
+                last_roll_corr = float(
+                    np.corrcoef(
+                        s1_clean[-rolling_window:],
+                        s2_clean[-rolling_window:],
+                    )[0, 1]
                 )
 
-                if not np.isfinite(last_roll_corr) or last_roll_corr < 0.50:
+                if (
+                    not np.isfinite(last_roll_corr)
+                    or last_roll_corr < 0.50
+                ):
                     return None, "RollCorr"
 
                 rolling_corr = last_roll_corr
@@ -229,9 +256,14 @@ class PairAnalyzer:
                 rolling_corr = corr
 
             # 5. Cointegration
+            # Direction matches OLS: Ticker2 = alpha + beta * Ticker1.
             try:
-                coint_t, p_value, _ = coint(s1_clean, s2_clean)
-                if not np.isfinite(p_value) or p_value > self.cointegration_threshold:
+                coint_t, p_value, _ = coint(s2_clean, s1_clean)
+
+                if (
+                    not np.isfinite(p_value)
+                    or p_value > self.cointegration_threshold
+                ):
                     return None, "Cointegration"
             except Exception:
                 return None, "Cointegration"
@@ -243,8 +275,9 @@ class PairAnalyzer:
                     sm.add_constant(s1_clean),
                 ).fit()
 
-                alpha = float(model.params)
-                beta = float(model.params)
+                params = np.asarray(model.params, dtype=float)
+                alpha = float(params[0])
+                beta = float(params[1])
                 spread = np.asarray(model.resid, dtype=float)
 
                 if not np.isfinite(beta):
@@ -258,9 +291,13 @@ class PairAnalyzer:
             # 7. ADF test on residual spread
             try:
                 adf_result = adfuller(spread, autolag="AIC")
-                adf_p = float(adf_result)
+                adf_stat = float(adf_result[0])
+                adf_p = float(adf_result[1])
 
-                if not np.isfinite(adf_p) or adf_p > self.adf_threshold:
+                if (
+                    not np.isfinite(adf_p)
+                    or adf_p > self.adf_threshold
+                ):
                     return None, "ADF"
             except Exception:
                 return None, "ADF"
@@ -270,18 +307,28 @@ class PairAnalyzer:
 
             # 9. Half-life
             half_life = calculate_half_life(spread)
-            if half_life < self.half_life_min or half_life > self.half_life_max:
+
+            if (
+                half_life < self.half_life_min
+                or half_life > self.half_life_max
+            ):
                 return None, "HalfLife"
 
             # 10. Volatility
-            avg_price_level = np.mean(np.abs(s2_clean))
-            spread_vol = np.std(spread) / (avg_price_level + 1e-6)
+            avg_price_level = float(np.mean(np.abs(s2_clean)))
+            spread_vol = float(
+                np.std(spread) / (avg_price_level + 1e-6)
+            )
 
-            if not np.isfinite(spread_vol) or spread_vol > self.volatility_threshold:
+            if (
+                not np.isfinite(spread_vol)
+                or spread_vol > self.volatility_threshold
+            ):
                 return None, "Volatility"
 
             # 11. Volume proxy (this is volume, not open interest)
             oi1, oi2 = 0.0, 0.0
+
             if (
                 volume_data is not None
                 and ticker1 in volume_data.columns
@@ -291,7 +338,10 @@ class PairAnalyzer:
                 oi2 = float(volume_data[ticker2].tail(20).mean())
 
                 if self.enable_liquidity_filter:
-                    if oi1 < self.min_liquidity or oi2 < self.min_liquidity:
+                    if (
+                        oi1 < self.min_liquidity
+                        or oi2 < self.min_liquidity
+                    ):
                         return None, "Liquidity"
 
             # 12. Z-score of the residual spread
@@ -315,11 +365,9 @@ class PairAnalyzer:
                 else "⏳ WAIT"
             )
 
-            # 14. Mean-reversion actions, consistent with
-            # spread = Ticker2 - (alpha + beta * Ticker1).
-            #
-            # Positive spread: sell Ticker2, buy beta-sized Ticker1.
-            # Negative spread: buy Ticker2, sell beta-sized Ticker1.
+            # 14. Mean-reversion actions
+            # Positive spread: BUY Ticker1 / SELL Ticker2.
+            # Negative spread: SELL Ticker1 / BUY Ticker2.
             if z_score > 0:
                 action1, action2 = "BUY", "SELL"
             else:
@@ -357,7 +405,7 @@ class PairAnalyzer:
                 "Rolling_Correlation": rolling_corr,
                 "Cointegration_PValue": p_value,
                 "Cointegration_TStat": coint_t,
-                "ADF_Statistic": float(adf_result),
+                "ADF_Statistic": adf_stat,
                 "ADF_PValue": adf_p,
                 "Beta": beta,
                 "Alpha": alpha,
@@ -367,7 +415,10 @@ class PairAnalyzer:
                 "Rolling_Mean": spread_mean,
                 "Rolling_Std": spread_std,
                 "ZScore_Percentile": (
-                    stats.percentileofscore(recent_spread, current_spread) / 100
+                    stats.percentileofscore(
+                        recent_spread,
+                        current_spread
+                    ) / 100
                 ),
                 "Net_Score": net_score,
                 "Hurst": hurst,
@@ -384,7 +435,12 @@ class PairAnalyzer:
 
             return result, "Pass"
 
-        except Exception:
+        except Exception as exc:
+            print(
+                f"analyze_pair error {ticker1}-{ticker2}: "
+                f"{type(exc).__name__}: {exc}",
+                flush=True
+            )
             return None, "Error"
 
     def calculate_net_score(
@@ -465,4 +521,18 @@ class PairAnalyzer:
 
         # Half-life
         if 3 <= half_life <= 10:
-            score
+            score += 10
+        elif 1 <= half_life <= 20:
+            score += 6
+        elif 1 <= half_life <= 30:
+            score += 3
+
+        # Data length contribution
+        if length >= 252:
+            score += 5
+        elif length >= 120:
+            score += 3
+        elif length >= self.min_data_points:
+            score += 1
+
+        return int(score)
