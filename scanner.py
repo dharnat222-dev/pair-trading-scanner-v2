@@ -367,15 +367,34 @@ def main():
     eligible_pairs = []
     lot_value_rejected = 0
     lot_value_unavailable = 0
+    lot_value_reject_rows = []
+    lot_value_symbol_rows = []
+    for ticker, value in latest_lot_values.items():
+        valid = actual_close_prices[ticker].notna() & lot_size_data[ticker].notna() & (actual_close_prices[ticker] > 0) & (lot_size_data[ticker] > 0)
+        latest_date = valid[valid].index[-1]
+        lot_value_symbol_rows.append({
+            "Symbol": ticker, "TradeDate": str(pd.Timestamp(latest_date).date()),
+            "ActualFuturesClose": float(actual_close_prices.at[latest_date, ticker]),
+            "ActualLotSize": int(lot_size_data.at[latest_date, ticker]),
+            "OneLotContractValue": float(value)
+        })
     for t1, t2 in pairs:
         value1, value2 = latest_lot_values.get(t1), latest_lot_values.get(t2)
         if value1 is None or value2 is None or not np.isfinite(value1 + value2):
             lot_value_unavailable += 1
+            lot_value_reject_rows.append({"Ticker1": t1, "Ticker2": t2, "Reason": "MISSING_VALUE",
+                "LotValue1": value1, "LotValue2": value2, "AbsoluteDifference": None})
             continue
-        if abs(value1 - value2) > MAX_ONE_LOT_VALUE_DIFFERENCE:
+        difference = abs(value1 - value2)
+        if difference > MAX_ONE_LOT_VALUE_DIFFERENCE:
             lot_value_rejected += 1
+            lot_value_reject_rows.append({"Ticker1": t1, "Ticker2": t2, "Reason": "DIFFERENCE_OVER_LIMIT",
+                "LotValue1": value1, "LotValue2": value2, "AbsoluteDifference": difference})
             continue
         eligible_pairs.append((t1, t2))
+    os.makedirs("output", exist_ok=True)
+    pd.DataFrame(lot_value_reject_rows).to_csv("output/lot_value_rejected_pairs.csv", index=False)
+    pd.DataFrame(lot_value_symbol_rows).to_csv("output/lot_value_symbol_audit.csv", index=False)
     pairs = eligible_pairs
     total_pairs = len(pairs)
     print(
