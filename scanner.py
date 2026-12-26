@@ -1,5 +1,5 @@
 """
-Professional Pair Trading Scanner V22
+Professional Pair Trading Scanner V22 - NSE FUTURES DATA
 Original PairAnalyzer strategy retained; one combined Telegram report per run.
 """
 import os, time, zipfile, threading, warnings, concurrent.futures, requests
@@ -13,15 +13,8 @@ IST = ZoneInfo("Asia/Kolkata")
 warnings.filterwarnings("ignore")
 from pair_engine import *
 
-try:
-    from angel_api import AngelAPI
-except ImportError as e:
-    print(f"ERROR: angel_api.py import failed: {e}", flush=True)
-    AngelAPI = None
+from nse_data import load_nse_futures_history
 
-MAX_WORKERS = 3
-API_LOCK = threading.Lock()
-SHARED_API = None
 TELEGRAM_MAX_LENGTH = 4000
 
 try:
@@ -187,103 +180,31 @@ END_DATE = datetime.now(IST).strftime("%Y-%m-%d")
 
 
 # ==========================================================
-# ANGEL API + DATA FETCH
+# NSE BHAVCOPY + CONTINUOUS FRONT-MONTH FUTURES DATA
 # ==========================================================
-
-def initialize_shared_api():
-    global SHARED_API
-    if AngelAPI is None:
-        raise RuntimeError("AngelAPI class unavailable")
-    if SHARED_API is None:
-        print("Initializing shared AngelAPI...", flush=True)
-        SHARED_API = AngelAPI()
-    return SHARED_API
-
 
 def fetch_data_individual(tickers, start_date, end_date):
-    print(f"Fetching {len(tickers)} stocks with {MAX_WORKERS} workers...", flush=True)
-    if AngelAPI is None or not tickers:
+    print(f"Loading {len(tickers)} stocks from NSE daily F&O Bhavcopy...", flush=True)
+    if not tickers:
         return pd.DataFrame(), pd.DataFrame()
     try:
-        api = initialize_shared_api()
+        close_df, volume_df = load_nse_futures_history(tickers, lookback_days=365)
     except Exception as exc:
-        print(f"AngelAPI initialization failed: {exc}", flush=True)
+        print(f"NSE historical futures data load failed: {exc}", flush=True)
         return pd.DataFrame(), pd.DataFrame()
 
-    chunk_size = max(1, (len(tickers) + MAX_WORKERS - 1) // MAX_WORKERS)
-    chunks = [tickers[i:i + chunk_size] for i in range(0, len(tickers), chunk_size)]
-    close_data, oi_data, failed_symbols = {}, {}, []
+    if start_date:
+        close_df = close_df.loc[pd.to_datetime(close_df.index) >= pd.Timestamp(start_date)]
+        volume_df = volume_df.reindex(index=close_df.index, columns=close_df.columns)
+    if end_date:
+        close_df = close_df.loc[pd.to_datetime(close_df.index) <= pd.Timestamp(end_date)]
+        volume_df = volume_df.reindex(index=close_df.index, columns=close_df.columns)
 
-    def fetch_chunk(chunk, worker_id):
-        local_close, local_oi, local_failed = {}, {}, []
-        for ticker in chunk:
-            symbol = str(ticker).replace(".NS", "").upper()
-            try:
-                with API_LOCK:
-                    data = api.get_historical_data(symbol=symbol, interval="ONE_DAY", days=365)
-                    time.sleep(0.35)
-                if data is not None and not data.empty and len(data) > 20 and "close" in data.columns:
-                    local_close[symbol] = data["close"]
-                    # Preserve original strategy input: candle volume series.
-                    local_oi[symbol] = (
-                        data["volume"] if "volume" in data.columns
-                        else pd.Series([0] * len(data), index=data.index)
-                    )
-                    print(f"[W{worker_id}] OK {symbol}: {len(data)} rows", flush=True)
-                else:
-                    local_failed.append(symbol)
-                    print(f"[W{worker_id}] Insufficient data: {symbol}", flush=True)
-            except Exception as exc:
-                local_failed.append(symbol)
-                print(f"[W{worker_id}] Failed {symbol}: {str(exc)[:180]}", flush=True)
-        return local_close, local_oi, local_failed
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
-        futures = [pool.submit(fetch_chunk, chunk, i + 1) for i, chunk in enumerate(chunks)]
-        for future in concurrent.futures.as_completed(futures):
-            try:
-                c, o, f = future.result()
-                close_data.update(c)
-                oi_data.update(o)
-                failed_symbols.extend(f)
-            except Exception as exc:
-                print(f"Worker error: {exc}", flush=True)
-
-    if failed_symbols:
-        failed_symbols = sorted(set(failed_symbols))
-        print(f"Retrying {len(failed_symbols)} failed symbols after cooldown...", flush=True)
-        time.sleep(10)
-        for symbol in failed_symbols:
-            try:
-                with API_LOCK:
-                    data = api.get_historical_data(symbol=symbol, interval="ONE_DAY", days=365)
-                    time.sleep(0.50)
-                if data is not None and not data.empty and len(data) > 20 and "close" in data.columns:
-                    close_data[symbol] = data["close"]
-                    oi_data[symbol] = (
-                        data["volume"] if "volume" in data.columns
-                        else pd.Series([0] * len(data), index=data.index)
-                    )
-                    print(f"Retry success: {symbol}", flush=True)
-                else:
-                    print(f"Retry failed: {symbol}", flush=True)
-            except Exception as exc:
-                print(f"Retry error {symbol}: {str(exc)[:180]}", flush=True)
-
-    print(f"Fetch summary: {len(close_data)} successful, {len(set(tickers) - set(close_data))} failed", flush=True)
-    if not close_data:
-        return pd.DataFrame(), pd.DataFrame()
-
-    close_df = pd.DataFrame(close_data).dropna(how="all")
-    oi_df = pd.DataFrame(oi_data).dropna(how="all")
-    common_index = close_df.index.intersection(oi_df.index)
-    if len(common_index):
-        close_df, oi_df = close_df.loc[common_index], oi_df.loc[common_index]
+    print(f"NSE data fetch summary: {close_df.shape[1]} stocks, {close_df.shape[0]} trading dates", flush=True)
     print(f"Final data shape: {close_df.shape}", flush=True)
-    return close_df, oi_df
+    return close_df, volume_df
 
 
-# ==========================================================
 # PAIR ANALYSIS
 # ==========================================================
 
@@ -292,7 +213,7 @@ analyzer = PairAnalyzer()
 
 def main():
     print("=" * 80, flush=True)
-    print("PROFESSIONAL PAIR TRADING SCANNER V22", flush=True)
+    print("PROFESSIONAL PAIR TRADING SCANNER V22 - NSE FUTURES DATA", flush=True)
     print("=" * 80, flush=True)
     print("Filters:", flush=True)
     print(f"Correlation >= {CORRELATION_THRESHOLD}", flush=True)
