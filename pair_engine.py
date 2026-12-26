@@ -14,12 +14,15 @@ warnings.filterwarnings("ignore")
 # ==========================================================
 
 try:
-    from sector_map import get_sector
+    from sector_map import get_sector, get_sectors
 
 except ImportError:
 
     def get_sector(ticker):
         return "UNKNOWN"
+
+    def get_sectors(ticker):
+        return ()
 
 
 # ==========================================================
@@ -41,6 +44,7 @@ MIN_NET_SCORE = 3
 
 ZSCORE_ENTRY = 2.0
 ZSCORE_WINDOW = 30
+ROLLING_CORRELATION_WINDOW = 60
 
 HURST_THRESHOLD = 0.45
 
@@ -254,30 +258,24 @@ class PairAnalyzer:
         ticker1,
         ticker2,
         close_prices,
-        volume_data
+        volume_data,
+        date_idx=None
     ):
+
+        # Walk-forward mode: never expose future candles to the analysis.
+        if date_idx is not None:
+            close_prices = close_prices.iloc[:date_idx + 1]
+            if volume_data is not None:
+                volume_data = volume_data.iloc[:date_idx + 1]
 
         try:
 
             # ==============================================
-            # 1. SECTOR FILTER
+            # 1. DATA CLEANING
+            # Sector membership is a discovery feature, not a hard
+            # rejection rule. Cross-sector pairs are allowed when their
+            # return correlation passes the statistical filters below.
             # ==============================================
-
-            sector1 = self._get_sector(
-                ticker1 + ".NS"
-            )
-
-            sector2 = self._get_sector(
-                ticker2 + ".NS"
-            )
-
-            if (
-                sector1 == "UNKNOWN"
-                or sector2 == "UNKNOWN"
-                or sector1 != sector2
-            ):
-
-                return None, "Sector"
 
             # ==============================================
             # 2. DATA CLEANING
@@ -306,47 +304,41 @@ class PairAnalyzer:
             )
 
             # ==============================================
-            # 3. CORRELATION
+            # 3. CORRELATION ON DAILY RETURNS
+            # Avoid spurious correlation caused by trending price levels.
             # ==============================================
 
-            corr = np.corrcoef(
-                s1_clean,
-                s2_clean
-            )[0, 1]
+            returns1 = pd.Series(s1_clean).pct_change().replace(
+                [np.inf, -np.inf], np.nan
+            ).dropna()
+            returns2 = pd.Series(s2_clean).pct_change().replace(
+                [np.inf, -np.inf], np.nan
+            ).dropna()
+            aligned_returns = pd.concat(
+                [returns1.rename("r1"), returns2.rename("r2")], axis=1
+            ).dropna()
 
-            if not np.isfinite(corr):
+            if len(aligned_returns) < self.min_data_points - 1:
+                return None, "Length"
 
+            corr = aligned_returns["r1"].corr(aligned_returns["r2"])
+
+            if not np.isfinite(corr) or corr < self.correlation_threshold:
                 return None, "Correlation"
 
-            if abs(corr) < self.correlation_threshold:
-
-                return None, "Correlation"
-
             # ==============================================
-            # 4. ROLLING CORRELATION
+            # 4. ROLLING RETURN CORRELATION
             # ==============================================
 
-            if length > rolling_window:
+            return_window = min(ROLLING_CORRELATION_WINDOW, len(aligned_returns))
+            last_roll_corr = aligned_returns["r1"].tail(return_window).corr(
+                aligned_returns["r2"].tail(return_window)
+            )
 
-                last_roll_corr = np.corrcoef(
-                    s1_clean[-rolling_window:],
-                    s2_clean[-rolling_window:]
-                )[0, 1]
+            if not np.isfinite(last_roll_corr) or last_roll_corr < 0.50:
+                return None, "RollCorr"
 
-                if not np.isfinite(last_roll_corr):
-
-                    return None, "RollCorr"
-
-                # Original condition preserved.
-                if last_roll_corr < 0.50:
-
-                    return None, "RollCorr"
-
-                rolling_corr = last_roll_corr
-
-            else:
-
-                rolling_corr = corr
+            rolling_corr = last_roll_corr
 
             # ==============================================
             # 5. COINTEGRATION
@@ -928,67 +920,97 @@ def get_trade_quality(row):
 # ==========================================================
 
 def get_fno_stocks_from_nse():
+    """
+    Read the latest available NSE daily MII F&O contract master.
+    Only FUTSTK/OPTSTK underlyings are included; index derivatives are excluded.
+    Fail closed: never silently use a stale hard-coded list.
+    """
+    import gzip
+    from io import BytesIO
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+    import requests
 
-    try:
+    base_url = "https://nsearchives.nseindia.com/content/fo/"
+    session = requests.Session()
+    session.headers.update({
+        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Referer": "https://www.nseindia.com/all-reports-derivatives",
+        "Connection": "keep-alive",
+    })
 
-        import requests
-        from io import StringIO
+    today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
+    last_error = None
 
-        url = (
-            "https://archives.nseindia.com/"
-            "content/fo/fo_mktlots.csv"
-        )
+    for offset in range(0, 8):
+        report_date = today - timedelta(days=offset)
+        date_tag = report_date.strftime("%d%m%Y")
+        filename = f"NSE_FO_contract_{date_tag}.csv.gz"
+        url = base_url + filename
+        try:
+            response = session.get(url, timeout=25)
+            if response.status_code != 200 or not response.content:
+                last_error = f"{filename}: HTTP {response.status_code}"
+                continue
 
-        print(
-            "📥 Fetching NSE F&O list...",
-            flush=True
-        )
+            raw = gzip.decompress(response.content)
+            df = pd.read_csv(BytesIO(raw), low_memory=False)
+            df.columns = [str(col).strip() for col in df.columns]
+            normalized = {str(col).strip().lower(): col for col in df.columns}
 
-        response = requests.get(
-            url,
-            timeout=10
-        )
-
-        response.raise_for_status()
-
-        df = pd.read_csv(
-            StringIO(response.text)
-        )
-
-        if "SYMBOL" not in df.columns:
-
-            raise ValueError(
-                "SYMBOL column missing in NSE F&O file"
+            instrument_col = next(
+                (normalized[k] for k in ("fininstrmnm", "instrument", "fininstrmtp", "instrmnttp", "instrumenttype") if k in normalized),
+                None
+            )
+            symbol_col = next(
+                (normalized[k] for k in ("symbol", "ticker_symbol", "tckrsymb", "underlyingsymbol") if k in normalized),
+                None
             )
 
-        symbols = (
-            df["SYMBOL"]
-            .dropna()
-            .astype(str)
-            .str.strip()
-            .str.upper()
-            .tolist()
-        )
+            if not symbol_col:
+                raise ValueError(f"Symbol column not found. Columns: {list(df.columns)[:20]}")
 
-        symbols = list(
-            dict.fromkeys(symbols)
-        )
+            symbols = df[symbol_col].astype(str).str.strip().str.upper()
+            if instrument_col:
+                instruments = df[instrument_col].astype(str).str.strip().str.upper()
+                stock_rows = instruments.isin({"FUTSTK", "OPTSTK", "STF", "STO", "STOCK_FUTURE", "STOCK_OPTION"})
+                if not stock_rows.any():
+                    raise ValueError(
+                        f"No stock derivative rows found in {filename}; instrument values: "
+                        f"{sorted(instruments.dropna().unique())[:20]}"
+                    )
+                symbols = symbols[stock_rows]
+            else:
+                # A symbol-only file is not sufficient evidence of active stock F&O.
+                raise ValueError("Instrument type column missing; refusing an unsafe symbol-only list")
 
-        print(
-            f"✅ NSE list fetched: {len(symbols)} symbols",
-            flush=True
-        )
+            symbols = symbols[
+                symbols.ne("")
+                & symbols.ne("NAN")
+                & symbols.str.fullmatch(r"[A-Z0-9&-]+", na=False)
+            ]
+            result = sorted(set(symbols.tolist()))
 
-        return symbols
+            if len(result) < 100:
+                raise ValueError(f"Suspiciously small active F&O stock universe: {len(result)}")
 
-    except Exception as e:
+            print(
+                f"\u2705 NSE active stock F&O universe: {len(result)} symbols "
+                f"from {filename}",
+                flush=True
+            )
+            return result
 
-        print(
-            f"⚠️ NSE fetch failed: {e}, using static list",
-            flush=True
-        )
+        except Exception as exc:
+            last_error = f"{filename}: {exc}"
+            print(f"NSE contract file attempt failed: {last_error}", flush=True)
 
-        return STATIC_FNO_STOCKS
+    raise RuntimeError(
+        "Could not load a valid recent NSE F&O contract master (last 8 calendar days). "
+        f"Scanner stopped to prevent using a stale stock list. Last error: {last_error}"
+    )
 
 
 # ==========================================================
