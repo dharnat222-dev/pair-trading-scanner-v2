@@ -207,7 +207,7 @@ def main():
     print(f"Cointegration p <= {COINTEGRATION_THRESHOLD}", flush=True)
     print(f"Beta: {BETA_MIN}-{BETA_MAX}", flush=True)
     print(f"ADF p <= {ADF_THRESHOLD}", flush=True)
-    print(f"Hurst < {HURST_THRESHOLD}", flush=True)
+    print(f"Hurst: scored in Net Score; not a hard rejection filter (reference {HURST_THRESHOLD})", flush=True)
     print(f"Half-Life: {HALF_LIFE_MIN}-{HALF_LIFE_MAX}", flush=True)
     print(f"Volatility <= {VOLATILITY_THRESHOLD}", flush=True)
     print(
