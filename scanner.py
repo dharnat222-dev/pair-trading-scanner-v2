@@ -13,7 +13,7 @@ IST = ZoneInfo("Asia/Kolkata")
 warnings.filterwarnings("ignore")
 from pair_engine import *
 
-from nse_data import load_nse_futures_history
+from nse_data import load_nse_futures_history, get_latest_stock_futures_universe
 
 TELEGRAM_MAX_LENGTH = 4000
 
@@ -161,8 +161,13 @@ def get_ticker_universe():
         fno_stocks = []
 
     if not fno_stocks or len(fno_stocks) < 50:
-        print(f"Using STATIC_FNO_STOCKS ({len(STATIC_FNO_STOCKS)} stocks)", flush=True)
-        fno_stocks = STATIC_FNO_STOCKS
+        try:
+            fno_stocks = get_latest_stock_futures_universe()
+            print(f"Using dynamic NSE Bhavcopy universe ({len(fno_stocks)} stocks)", flush=True)
+        except Exception as exc:
+            print(f"NSE Bhavcopy universe fallback failed: {exc}", flush=True)
+            print(f"Using STATIC_FNO_STOCKS ({len(STATIC_FNO_STOCKS)} stocks)", flush=True)
+            fno_stocks = STATIC_FNO_STOCKS
 
     filtered = [
         str(s).replace(".NS", "").strip().upper()
@@ -237,17 +242,12 @@ def main():
     fetch_done = time.time()
 
     if close_prices.empty:
-        status = "SCAN FAILED - DATA UNAVAILABLE"
-        print("No market data; scan failed.", flush=True)
-        send_telegram_report(df_entry, df_wait, status)
-        return
+        raise RuntimeError("SCAN FAILED - DATA UNAVAILABLE: NSE returned no usable futures history.")
 
     tickers = sorted(close_prices.columns.tolist())
     print(f"Loaded {len(tickers)} stocks.", flush=True)
     if len(tickers) < 2:
-        status = "SCAN FAILED - LESS THAN 2 STOCKS"
-        send_telegram_report(df_entry, df_wait, status)
-        return
+        raise RuntimeError(f"SCAN FAILED - LESS THAN 2 STOCKS: only {len(tickers)} usable symbols.")
 
     # Same-sector pre-filter, as in V21.
     from collections import defaultdict
