@@ -190,40 +190,54 @@ class AngelAPI:
         if self.is_login:
             return True
 
-        print("🔐 Logging in to Angel One...")
+        print("🔐 Logging in to Angel One (retry enabled)...")
 
-        totp = pyotp.TOTP(
-            self.totp_secret
-        ).now()
+        last_error = None
+        for attempt in range(1, 4):
+            try:
+                # Refresh the TOTP and SDK session for every attempt.
+                totp = pyotp.TOTP(self.totp_secret).now()
+                self.smart = SmartConnect(api_key=self.api_key)
 
-        data = self.smart.generateSession(
-            self.client_id,
-            self.password,
-            totp
+                data = self.smart.generateSession(
+                    self.client_id,
+                    self.password,
+                    totp
+                )
+
+                if not data or not data.get("status"):
+                    raise Exception(f"Angel One Login Failed: {data}")
+
+                login_data = data.get("data", {})
+                self.jwt_token = login_data.get("jwtToken")
+                self.refresh_token = login_data.get("refreshToken")
+                self.feed_token = self.smart.getfeedToken()
+
+                if not self.jwt_token:
+                    raise Exception("JWT Token not received")
+
+                self.is_login = True
+                print("✅ Angel One Login Successful")
+
+                self.build_token_map()
+                return True
+
+            except Exception as exc:
+                last_error = exc
+                print(
+                    f"⚠️ Angel One login attempt {attempt}/3 failed: "
+                    f"{type(exc).__name__}: {str(exc)[:180]}",
+                    flush=True
+                )
+                self.is_login = False
+                if attempt < 3:
+                    delay = attempt * 8
+                    print(f"Retrying Angel One login in {delay} seconds...", flush=True)
+                    time.sleep(delay)
+
+        raise RuntimeError(
+            f"Angel One login failed after 3 attempts: {last_error}"
         )
-
-        if not data or not data.get("status"):
-
-            raise Exception(
-                f"Angel One Login Failed: {data}"
-            )
-
-        login_data = data.get("data", {})
-
-        self.jwt_token = login_data.get("jwtToken")
-        self.refresh_token = login_data.get("refreshToken")
-        self.feed_token = self.smart.getfeedToken()
-
-        if not self.jwt_token:
-            raise Exception("JWT Token not received")
-
-        self.is_login = True
-
-        print("✅ Angel One Login Successful")
-
-        self.build_token_map()
-
-        return True
 
     # ======================================================
     # SCRIP MASTER CACHE
