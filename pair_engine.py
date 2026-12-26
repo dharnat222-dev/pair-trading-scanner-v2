@@ -415,12 +415,10 @@ class PairAnalyzer:
 
                 adf_p = adf_result[1]
 
-                if (
-                    not np.isfinite(adf_p)
-                    or adf_p > self.adf_threshold
-                ):
-
-                    return None, "ADF"
+                # Diagnostic only: Engle-Granger coint() already performs
+                # the residual-based unit-root test with cointegration-aware
+                # critical values. A plain ADF p-value on estimated residuals
+                # is not a second independent, correctly calibrated gate.
 
             except Exception:
 
@@ -506,23 +504,17 @@ class PairAnalyzer:
             # 12. Z-SCORE
             # ==============================================
 
-            if length >= rolling_window:
-
-                recent_spread = spread[-rolling_window:]
-
-            else:
-
-                recent_spread = spread
-
-            spread_mean = np.mean(
-                recent_spread
-            )
-
-            spread_std = np.std(
-                recent_spread
-            )
-
+            # Compare today's spread with the PREVIOUS observations only.
+            # Excluding the current observation avoids diluting its own Z-score.
             current_spread = spread[-1]
+            reference_spread = spread[-(rolling_window + 1):-1]
+
+            if len(reference_spread) < 20:
+                return None, "Length"
+
+            spread_mean = np.mean(reference_spread)
+            spread_std = np.std(reference_spread)
+            recent_spread = reference_spread
 
             if spread_std > 0:
 
@@ -579,7 +571,6 @@ class PairAnalyzer:
             net_score = self.calculate_net_score(
                 corr,
                 p_value,
-                adf_p,
                 beta,
                 spread_vol,
                 length,
@@ -651,11 +642,13 @@ class PairAnalyzer:
                 "Hurst": hurst,
                 "Hurst_Score": hurst_score,
 
-                "CADF_Confidence": 1 - adf_p,
+                # Cointegration confidence is based on the Engle-Granger
+                # p-value; ADF_PValue remains a supplementary diagnostic.
+                "CADF_Confidence": 1 - p_value,
 
                 "CADF_Score": min(
                     100,
-                    (1 - adf_p) * 100
+                    (1 - p_value) * 100
                 ),
 
                 "AVG_VOLUME_20D_1": avg_volume1,
@@ -686,7 +679,6 @@ class PairAnalyzer:
         self,
         corr,
         coint_p,
-        adf_p,
         beta,
         vol,
         length,
@@ -715,32 +707,22 @@ class PairAnalyzer:
             score += 8
 
         # Cointegration
+        # Engle-Granger cointegration is the formal residual stationarity
+        # test. Give this single, correctly calibrated test the combined
+        # weight previously split between Cointegration and residual ADF.
         if coint_p <= 0.01:
 
-            score += 15
+            score += 30
 
         elif coint_p <= 0.03:
 
-            score += 12
+            score += 24
 
         elif coint_p <= 0.05:
 
-            score += 8
+            score += 16
 
         elif coint_p <= 0.15:
-
-            score += 4
-
-        # ADF
-        if adf_p <= 0.01:
-
-            score += 15
-
-        elif adf_p <= 0.05:
-
-            score += 12
-
-        elif adf_p <= 0.10:
 
             score += 8
 
