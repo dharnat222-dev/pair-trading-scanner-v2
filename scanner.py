@@ -433,7 +433,7 @@ def main():
     # Machine-readable audit for every candidate and rejection stage.
     audit_rows = [
         {"Stage": "Same/Broad-sector candidates", "Count": same_sector_candidates,
-         "Percent_of_candidates": (same_sector_candidates / total_pairs * 100) if total_pairs else 0.0},
+         "Percent_of_candidates": (same_sector_candidates / pre_lot_filter_pairs * 100) if pre_lot_filter_pairs else 0.0},
         {"Stage": "Cross-sector correlation candidates", "Count": cross_sector_added,
          "Percent_of_candidates": (cross_sector_added / pre_lot_filter_pairs * 100) if pre_lot_filter_pairs else 0.0},
         {"Stage": "One-lot value difference rejected", "Count": lot_value_rejected,
