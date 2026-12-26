@@ -1,15 +1,20 @@
-name: Pair Trading Scanner V5 - Angel One API
+name: Pair Trading Scanner V22 - NSE Futures Bhavcopy
 
 on:
   push:
     branches: [ main, master ]
   schedule:
-    - cron: '15 10 * * 1-5'
+    # 18:30 IST, after NSE daily Bhavcopy is normally published.
+    - cron: '0 13 * * 1-5'
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   scan:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout code
@@ -26,35 +31,22 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Test SmartAPI
-        run: |
-          echo "🔍 Testing SmartAPI imports..."
-          python -c "import sys; sys.path.insert(0, '.'); exec('try:\n from SmartApi import SmartConnect\n print(\"✅ SmartApi OK\")\nexcept ImportError:\n print(\"❌ SmartApi failed\")')"
-          python -c "import sys; sys.path.insert(0, '.'); exec('try:\n from smartapi import SmartConnect\n print(\"✅ smartapi OK\")\nexcept ImportError:\n print(\"❌ smartapi failed\")')"
-          pip show smartapi-python || echo "⚠️ smartapi-python not installed"
-
-      - name: Restore Angel Cache
-        id: cache-restore
+      - name: Restore NSE Bhavcopy history cache
         uses: actions/cache@v4
         with:
-          path: |
-            cache
-            token_cache.json
-          key: angel-cache-${{ runner.os }}
-          save-always: true
+          path: cache/nse_bhavcopy
+          key: ${{ runner.os }}-nse-bhavcopy-v1-${{ github.run_id }}
+          restore-keys: |
+            ${{ runner.os }}-nse-bhavcopy-v1-
 
-      - name: Run Scanner (Angel One API)
+      - name: Run Scanner (NSE Futures Bhavcopy)
         env:
-          ANGEL_API_KEY: ${{ secrets.ANGEL_API_KEY }}
-          ANGEL_CLIENT_ID: ${{ secrets.ANGEL_CLIENT_ID }}
-          ANGEL_PASSWORD: ${{ secrets.ANGEL_PASSWORD }}
-          ANGEL_TOTP_SECRET: ${{ secrets.ANGEL_TOTP_SECRET }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          USE_MOCK_API: ${{ secrets.USE_MOCK_API || 'false' }}
         run: python scanner.py
 
       - name: Upload Excel Reports
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: pair-trading-reports
@@ -63,4 +55,3 @@ jobs:
             output/*.log
           if-no-files-found: warn
           retention-days: 7
-# Re-run the previously successful baseline configuration.
