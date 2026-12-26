@@ -105,7 +105,7 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365):
                 missing += 1
             else:
                 downloaded += 1
-                required = {"TradDt", "TckrSymb", "FinInstrmTp", "XpryDt", "ClsPric", "TtlTradgVol"}
+                required = {"TradDt", "TckrSymb", "FinInstrmTp", "XpryDt", "ClsPric", "TtlTradgVol", "OpnIntrst"}
                 absent = required - set(frame.columns)
                 if absent:
                     raise RuntimeError(f"NSE Bhavcopy schema changed on {day}; missing {sorted(absent)}")
