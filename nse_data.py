@@ -94,14 +94,14 @@ def get_latest_stock_futures_universe(lookback_calendar_days: int = 14) -> list[
 
 
 def load_nse_futures_history(tickers: list[str], lookback_days: int = 365):
-    """Return (close_prices, traded_volume) indexed by trading date.
+    """Return (close_prices, traded_volume, open_interest) indexed by trading date.
 
     For each stock and date, select the nearest unexpired STF contract.
     This creates a daily front-month series and rolls after expiry.
     """
     wanted = {str(t).replace(".NS", "").strip().upper() for t in tickers}
     if not wanted:
-        return pd.DataFrame(), pd.DataFrame()
+        return pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
 
     session = requests.Session()
     session.headers.update(HEADERS)
@@ -163,13 +163,16 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365):
 
     close = history.pivot(index="TradeDate", columns="Symbol", values="Close").sort_index()
     traded_volume = history.pivot(index="TradeDate", columns="Symbol", values="Volume").sort_index()
+    open_interest = history.pivot(index="TradeDate", columns="Symbol", values="OpenInterest").sort_index()
     close = close.dropna(axis=1, thresh=MIN_HISTORY_ROWS)
     traded_volume = traded_volume.reindex(index=close.index, columns=close.columns)
+    open_interest = open_interest.reindex(index=close.index, columns=close.columns)
     close = close.loc[:, sorted(close.columns)]
     traded_volume = traded_volume.loc[:, close.columns]
+    open_interest = open_interest.loc[:, close.columns]
 
     print(f"NSE history summary: {downloaded} Bhavcopy files loaded; {missing} weekdays/holidays unavailable", flush=True)
     print(f"NSE front-month Stock Futures data shape: {close.shape}", flush=True)
     if close.shape[0] < MIN_HISTORY_ROWS or close.shape[1] < 2:
         raise RuntimeError(f"Insufficient NSE futures history: {close.shape}; need at least {MIN_HISTORY_ROWS} dates and 2 symbols.")
-    return close, traded_volume
+    return close, traded_volume, open_interest
