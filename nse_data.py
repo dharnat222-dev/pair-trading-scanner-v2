@@ -68,8 +68,12 @@ def _download_day(session: requests.Session, day: date) -> pd.DataFrame | None:
         with archive.open(csv_files[0]) as source:
             return pd.read_csv(source, low_memory=False)
 
-def get_latest_stock_futures_universe(lookback_calendar_days: int = 14) -> list[str]:
-    """Get current stock-Futures symbols from the newest available NSE Bhavcopy."""
+def get_latest_stock_futures_universe(lookback_calendar_days: int = 7) -> list[str]:
+    """Get the active Stock-Futures universe from a fresh NSE Bhavcopy only.
+
+    Never fall back to a static list or an old cached universe. If NSE has not
+    published a recent file, fail closed so removed contracts are not retained.
+    """
     session = requests.Session()
     session.headers.update(HEADERS)
     landing = session.get(REPORTS, timeout=(10, 30))
@@ -88,7 +92,10 @@ def get_latest_stock_futures_universe(lookback_calendar_days: int = 14) -> list[
         types = frame["FinInstrmTp"].astype(str).str.strip().str.upper()
         symbols = frame.loc[types == "STF", "TckrSymb"].dropna().astype(str).str.strip().str.upper().unique().tolist()
         if symbols:
-            print(f"NSE dynamic Stock Futures universe: {len(symbols)} symbols from {day}", flush=True)
+            age_days = (today - day).days
+            if age_days > lookback_calendar_days:
+                raise RuntimeError(f"NSE Stock Futures universe is stale: latest file {day} is {age_days} days old.")
+            print(f"NSE dynamic Stock Futures universe: {len(symbols)} symbols from {day} (age {age_days} calendar days)", flush=True)
             return sorted(symbols)
     raise RuntimeError("Could not find a recent NSE Stock Futures Bhavcopy in the lookback window.")
 
@@ -228,7 +235,16 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
     open_interest = selected.pivot(index="TradeDate", columns="Symbol", values="OpenInterest").sort_index()
     lot_size = selected.pivot(index="TradeDate", columns="Symbol", values="LotSize").sort_index()
 
+    before_history_filter = list(close.columns)
     close = close.dropna(axis=1, thresh=MIN_HISTORY_ROWS)
+    excluded_short_history = sorted(set(before_history_filter) - set(close.columns))
+    if excluded_short_history:
+        examples = ", ".join(excluded_short_history[:30])
+        extra = f" ... +{len(excluded_short_history) - 30} more" if len(excluded_short_history) > 30 else ""
+        print(
+            f"New/insufficient-history F&O symbols not pair-eligible yet (<{MIN_HISTORY_ROWS} trading rows): {examples}{extra}",
+            flush=True
+        )
     traded_volume = traded_volume.reindex(index=close.index, columns=close.columns)
     open_interest = open_interest.reindex(index=close.index, columns=close.columns)
     lot_size = lot_size.reindex(index=close.index, columns=close.columns)
