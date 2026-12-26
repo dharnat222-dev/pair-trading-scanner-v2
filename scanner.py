@@ -43,80 +43,6 @@ TELEGRAM_ENABLED = (
 
 
 # ==========================================================
-# SCORING / REPORT FUNCTIONS
-# ==========================================================
-
-def _safe_float(value, default):
-    """Convert a value to a finite float; safely handle NaN and missing data."""
-    try:
-        result = float(value)
-        return result if np.isfinite(result) else float(default)
-    except (TypeError, ValueError, OverflowError):
-        return float(default)
-
-
-def get_mean_reversion_probability(row):
-    """
-    Heuristic mean-reversion quality score (0-100).
-    This is NOT a statistically validated probability of winning.
-    """
-    hurst = _safe_float(row.get("Hurst", 0.5), 0.5)
-    adf_p = _safe_float(row.get("ADF_PValue", 1.0), 1.0)
-    coint_p = _safe_float(row.get("Cointegration_PValue", 1.0), 1.0)
-    half_life = _safe_float(row.get("Half_Life", 999), 999)
-
-    hurst_score = float(np.clip(1.0 - hurst, 0.0, 1.0))
-    adf_score = float(np.clip(1.0 - adf_p, 0.0, 1.0))
-    coint_score = float(np.clip(1.0 - coint_p, 0.0, 1.0))
-
-    if 1.0 <= half_life <= 30.0:
-        half_life_score = float(np.clip(1.0 - half_life / 60.0, 0.0, 1.0))
-    else:
-        half_life_score = 0.0
-
-    score = (
-        hurst_score * 0.30
-        + adf_score * 0.30
-        + coint_score * 0.25
-        + half_life_score * 0.15
-    )
-    return round(float(np.clip(score * 100.0, 0.0, 100.0)), 2)
-
-
-def get_mean_reversion_rating(row):
-    score = get_mean_reversion_probability(row)
-    if score >= 80:
-        return "Excellent"
-    if score >= 65:
-        return "Strong"
-    if score >= 50:
-        return "Moderate"
-    return "Weak"
-
-
-def get_position_size(row):
-    """
-    Report placeholder only.
-    Actual F&O quantity requires the current contract lot size and risk sizing.
-    """
-    return 1
-
-
-def get_trade_quality(row):
-    net_score = _safe_float(row.get("Net_Score", 0), 0)
-    abs_z = _safe_float(row.get("Abs_Z", 0), 0)
-    probability_score = get_mean_reversion_probability(row)
-
-    if net_score >= 60 and abs_z >= 2.5 and probability_score >= 70:
-        return "Excellent"
-    if net_score >= 40 and abs_z >= 2.0 and probability_score >= 60:
-        return "Good"
-    if net_score >= 20:
-        return "Average"
-    return "Weak"
-
-
-# ==========================================================
 # ONE COMBINED TELEGRAM REPORT
 # ==========================================================
 
@@ -128,9 +54,8 @@ def _format_rows(frame, section, limit):
     for _, row in frame.head(limit).iterrows():
         try:
             t1, t2 = str(row.get("Ticker1", "?")), str(row.get("Ticker2", "?"))
-            z = _safe_float(row.get("Z_Score", 0), 0)
-            action1 = str(row.get("Action1", "NO TRADE"))
-            action2 = str(row.get("Action2", "NO TRADE"))
+            z = float(row.get("Z_Score", 0))
+            action1, action2 = str(row.get("Action1", "NO TRADE")), str(row.get("Action2", "NO TRADE"))
             if action1 == "BUY" and action2 == "SELL":
                 action = f"BUY {t1} & SELL {t2}"
             elif action1 == "SELL" and action2 == "BUY":
@@ -146,9 +71,13 @@ def _format_rows(frame, section, limit):
                 f"Action: {action}",
             ])
 
-            half_life = _safe_float(row.get("Half_Life", 999), 999)
-            if np.isfinite(half_life) and half_life != 999:
-                output.append(f"Half-Life: {half_life:.1f} days")
+            half_life = row.get("Half_Life", 999)
+            try:
+                hl = float(half_life)
+                if np.isfinite(hl) and hl != 999:
+                    output.append(f"Half-Life: {hl:.1f} days")
+            except (TypeError, ValueError):
+                pass
 
             if section == "WAIT":
                 if z > 0:
@@ -174,6 +103,7 @@ def build_telegram_report(df_entry, df_wait, status="COMPLETE"):
     )
     entry_limit, wait_limit = min(10, n_entry), min(10, n_wait)
 
+    # Trim WAIT first, then ENTRY, until the message fits Telegram's limit.
     while True:
         entry_text = (
             _format_rows(df_entry, "ENTRY", entry_limit)
@@ -204,12 +134,12 @@ def send_telegram_report(df_entry=None, df_wait=None, status="COMPLETE"):
         print("Telegram disabled or configuration missing.", flush=True)
         return False
 
-    message_text = build_telegram_report(df_entry, df_wait, status)
+    text = build_telegram_report(df_entry, df_wait, status)
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
     try:
         response = requests.post(
             url,
-            data={"chat_id": TELEGRAM_CHAT_ID, "text": message_text},
+            data={"chat_id": TELEGRAM_CHAT_ID, "text": text},
             timeout=20
         )
         try:
@@ -294,6 +224,7 @@ def fetch_data_individual(tickers, start_date, end_date):
                     time.sleep(0.35)
                 if data is not None and not data.empty and len(data) > 20 and "close" in data.columns:
                     local_close[symbol] = data["close"]
+                    # Preserve original strategy input: candle volume series.
                     local_oi[symbol] = (
                         data["volume"] if "volume" in data.columns
                         else pd.Series([0] * len(data), index=data.index)
@@ -397,6 +328,7 @@ def main():
         send_telegram_report(df_entry, df_wait, status)
         return
 
+    # Same-sector pre-filter, as in V21.
     from collections import defaultdict
     sector_groups = defaultdict(list)
     for ticker in tickers:
@@ -496,6 +428,7 @@ def main():
     else:
         print("NO PAIRS FOUND after strategy filters.", flush=True)
 
+    # Exactly one Telegram send in every normal scan completion.
     if df.empty:
         status = "COMPLETE - NO PAIRS FOUND"
     send_telegram_report(df_entry, df_wait, status)
@@ -515,6 +448,7 @@ if __name__ == "__main__":
         main()
     except Exception as exc:
         print(f"SCANNER FATAL ERROR: {exc}", flush=True)
+        # Fatal errors outside the handled main flow get one failure report.
         try:
             send_telegram_report(
                 pd.DataFrame(), pd.DataFrame(),
