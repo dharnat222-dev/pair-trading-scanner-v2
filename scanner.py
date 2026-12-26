@@ -1,5 +1,5 @@
 """
-Professional Pair Trading Scanner V22 - NSE FUTURES DATA
+Professional Pair Trading Scanner V23
 Original PairAnalyzer strategy retained; one combined Telegram report per run.
 """
 import os, time, zipfile, threading, warnings, concurrent.futures, requests
@@ -12,9 +12,11 @@ IST = ZoneInfo("Asia/Kolkata")
 
 warnings.filterwarnings("ignore")
 from pair_engine import *
+from sector_map import get_sectors, MIN_STOCKS_PER_PAIR_SECTOR
+from nse_sector_sync import fetch_nse_dynamic_sector_map
+from nse_data import get_latest_stock_futures_universe, load_nse_futures_history
 
-from nse_data import load_nse_futures_history, get_latest_stock_futures_universe
-
+MAX_WORKERS = 3
 TELEGRAM_MAX_LENGTH = 4000
 
 try:
@@ -89,9 +91,10 @@ def build_telegram_report(df_entry, df_wait, status="COMPLETE"):
     n_entry = 0 if df_entry is None else len(df_entry)
     n_wait = 0 if df_wait is None else len(df_wait)
     header = (
-        "PAIR TRADING DAILY REPORT\n"
+        "PAIR TRADING NEXT-DAY WATCHLIST\n"
         f"Date: {datetime.now(IST).strftime('%d-%b-%Y %I:%M %p')}\n"
-        f"Status: {status}\nENTRY: {n_entry} | WAITING: {n_wait}\n"
+        f"Status: {status}\nENTRY WATCHLIST: {n_entry} | WAITING: {n_wait}\n"
+        "Next trading day 9:30 AM: manually confirm live conditions. No auto-entry.\n"
         "================================\n\n"
     )
     entry_limit, wait_limit = min(10, n_entry), min(10, n_wait)
@@ -107,7 +110,7 @@ def build_telegram_report(df_entry, df_wait, status="COMPLETE"):
             if wait_limit else "No WAITING pairs today.\n"
         )
         message = (
-            header + "ENTRY SIGNALS\n--------------------\n" + entry_text
+            header + "ENTRY WATCHLIST (MANUAL 9:30 CHECK)\n--------------------\n" + entry_text
             + "\nWAITING LIST (TOP 10)\n--------------------\n"
             + wait_text + "\nEnd of report."
         )
@@ -153,30 +156,31 @@ def send_telegram_report(df_entry=None, df_wait=None, status="COMPLETE"):
 # ==========================================================
 
 def get_ticker_universe():
-    print("Getting ticker universe...", flush=True)
-    try:
-        fno_stocks = get_fno_stocks_from_nse()
-    except Exception as exc:
-        print(f"NSE F&O list error: {exc}", flush=True)
-        fno_stocks = []
-
-    if not fno_stocks or len(fno_stocks) < 50:
-        try:
-            fno_stocks = get_latest_stock_futures_universe()
-            print(f"Using dynamic NSE Bhavcopy universe ({len(fno_stocks)} stocks)", flush=True)
-        except Exception as exc:
-            print(f"NSE Bhavcopy universe fallback failed: {exc}", flush=True)
-            print(f"Using STATIC_FNO_STOCKS ({len(STATIC_FNO_STOCKS)} stocks)", flush=True)
-            fno_stocks = STATIC_FNO_STOCKS
-
-    filtered = [
-        str(s).replace(".NS", "").strip().upper()
-        for s in fno_stocks
-        if str(s).replace(".NS", "").strip().upper() not in BAD_TICKERS
-    ]
-    filtered = list(dict.fromkeys(filtered))
-    print(f"Final tickers: {len(filtered)}", flush=True)
+    print("Loading current NSE Stock Futures universe from latest Bhavcopy...", flush=True)
+    symbols = get_latest_stock_futures_universe()
+    filtered = sorted({str(s).replace(".NS", "").strip().upper() for s in symbols if str(s).strip()})
+    if len(filtered) < 100:
+        raise RuntimeError(f"Unsafe NSE Stock Futures universe size ({len(filtered)}); refusing to scan.")
+    print(f"Validated NSE Stock Futures universe: {len(filtered)} symbols", flush=True)
     return filtered
+
+
+START_DATE = (datetime.now(IST) - timedelta(days=365)).strftime("%Y-%m-%d")
+END_DATE = datetime.now(IST).strftime("%Y-%m-%d")
+
+
+# ==========================================================
+# NSE BHAVCOPY DATA FETCH
+# ==========================================================
+
+def fetch_data_individual(tickers, start_date, end_date):
+    print(f"Fetching {len(tickers)} stocks from NSE daily futures Bhavcopy...", flush=True)
+    close_df, volume_df = load_nse_futures_history(tickers, lookback_days=365)
+    if close_df.empty:
+        raise RuntimeError("NSE returned empty futures close data.")
+    volume_df = volume_df.reindex(index=close_df.index, columns=close_df.columns)
+    print(f"NSE data loaded: {close_df.shape[1]} stocks, {close_df.shape[0]} trading dates.", flush=True)
+    return close_df, volume_df
 
 
 TICKERS = get_ticker_universe()
@@ -185,31 +189,6 @@ END_DATE = datetime.now(IST).strftime("%Y-%m-%d")
 
 
 # ==========================================================
-# NSE BHAVCOPY + CONTINUOUS FRONT-MONTH FUTURES DATA
-# ==========================================================
-
-def fetch_data_individual(tickers, start_date, end_date):
-    print(f"Loading {len(tickers)} stocks from NSE daily F&O Bhavcopy...", flush=True)
-    if not tickers:
-        return pd.DataFrame(), pd.DataFrame()
-    try:
-        close_df, volume_df = load_nse_futures_history(tickers, lookback_days=365)
-    except Exception as exc:
-        print(f"NSE historical futures data load failed: {exc}", flush=True)
-        return pd.DataFrame(), pd.DataFrame()
-
-    if start_date:
-        close_df = close_df.loc[pd.to_datetime(close_df.index) >= pd.Timestamp(start_date)]
-        volume_df = volume_df.reindex(index=close_df.index, columns=close_df.columns)
-    if end_date:
-        close_df = close_df.loc[pd.to_datetime(close_df.index) <= pd.Timestamp(end_date)]
-        volume_df = volume_df.reindex(index=close_df.index, columns=close_df.columns)
-
-    print(f"NSE data fetch summary: {close_df.shape[1]} stocks, {close_df.shape[0]} trading dates", flush=True)
-    print(f"Final data shape: {close_df.shape}", flush=True)
-    return close_df, volume_df
-
-
 # PAIR ANALYSIS
 # ==========================================================
 
@@ -218,11 +197,11 @@ analyzer = PairAnalyzer()
 
 def main():
     print("=" * 80, flush=True)
-    print("PROFESSIONAL PAIR TRADING SCANNER V22 - NSE FUTURES DATA", flush=True)
+    print("PROFESSIONAL PAIR TRADING SCANNER V23 - MULTI-SECTOR", flush=True)
     print("=" * 80, flush=True)
     print("Filters:", flush=True)
     print(f"Correlation >= {CORRELATION_THRESHOLD}", flush=True)
-    print(f"Rolling correlation window: {ZSCORE_WINDOW}", flush=True)
+    print(f"Rolling return-correlation window: {ROLLING_CORRELATION_WINDOW}", flush=True)
     print(f"Cointegration p <= {COINTEGRATION_THRESHOLD}", flush=True)
     print(f"Beta: {BETA_MIN}-{BETA_MAX}", flush=True)
     print(f"ADF p <= {ADF_THRESHOLD}", flush=True)
@@ -242,32 +221,124 @@ def main():
     fetch_done = time.time()
 
     if close_prices.empty:
-        raise RuntimeError("SCAN FAILED - DATA UNAVAILABLE: NSE returned no usable futures history.")
+        status = "SCAN FAILED - DATA UNAVAILABLE"
+        print("No market data; scan failed.", flush=True)
+        send_telegram_report(df_entry, df_wait, status)
+        return
 
     tickers = sorted(close_prices.columns.tolist())
     print(f"Loaded {len(tickers)} stocks.", flush=True)
     if len(tickers) < 2:
-        raise RuntimeError(f"SCAN FAILED - LESS THAN 2 STOCKS: only {len(tickers)} usable symbols.")
+        status = "SCAN FAILED - LESS THAN 2 STOCKS"
+        send_telegram_report(df_entry, df_wait, status)
+        return
 
-    # Same-sector pre-filter, as in V21.
+    # MULTI-SECTOR + CORRELATION candidate discovery.
+    # Sector overlap creates candidates; cross-sector candidates require
+    # >= 0.70 one-year daily-return correlation and >= 0.50 recent 60-day
+    # return correlation. PairAnalyzer still applies cointegration, ADF,
+    # beta, half-life, volatility and Z-score filters.
     from collections import defaultdict
     sector_groups = defaultdict(list)
+    unmapped = []
+    try:
+        dynamic_sector_map = fetch_nse_dynamic_sector_map()
+        print(
+            f"NSE dynamic industry lookup loaded: {len(dynamic_sector_map)} symbols",
+            flush=True
+        )
+    except Exception as exc:
+        dynamic_sector_map = {}
+        print(
+            f"WARNING: NSE dynamic industry lookup unavailable; "
+            f"using maintained sector map only. Reason: {str(exc)[:180]}",
+            flush=True
+        )
+
+    static_mapped = dynamic_mapped = 0
     for ticker in tickers:
-        sector = get_sector(ticker + ".NS")
-        if sector and sector != "UNKNOWN":
-            sector_groups[sector].append(ticker)
+        groups = get_sectors(ticker + ".NS")
+        if groups:
+            static_mapped += 1
+        else:
+            dynamic_group = dynamic_sector_map.get(ticker)
+            groups = (dynamic_group,) if dynamic_group else ()
+            if groups:
+                dynamic_mapped += 1
+            else:
+                unmapped.append(ticker)
+        for group in groups:
+            sector_groups[group].append(ticker)
+
+    print(
+        f"Sector coverage: static={static_mapped}, NSE-dynamic={dynamic_mapped}, "
+        f"unmapped={len(unmapped)}",
+        flush=True
+    )
+
+    # Runtime minimum: a sector is eligible for same-sector pair discovery
+    # only when at least six ACTIVE F&O stocks are present in this scan.
+    # Smaller live groups are reported and skipped; their stocks remain
+    # eligible for the independent cross-sector correlation discovery below.
+    eligible_sector_groups = {}
+    print("ACTIVE F&O PAIR-SECTOR COUNTS (minimum 6):", flush=True)
+    for group, members in sorted(sector_groups.items()):
+        unique_members = sorted(set(members))
+        if len(unique_members) >= MIN_STOCKS_PER_PAIR_SECTOR:
+            eligible_sector_groups[group] = unique_members
+            print(f"  {group}: {len(unique_members)} [ACTIVE]", flush=True)
+        else:
+            print(
+                f"  {group}: {len(unique_members)} [SKIPPED - below minimum "
+                f"{MIN_STOCKS_PER_PAIR_SECTOR}]",
+                flush=True
+            )
 
     pairs, pair_set = [], set()
-    for sector, members in sector_groups.items():
+    for group, members in eligible_sector_groups.items():
         for i in range(len(members)):
             for j in range(i + 1, len(members)):
-                t1, t2 = sorted([members[i], members[j]])
-                if (t1, t2) not in pair_set:
+                t1, t2 = sorted((members[i], members[j]))
+                if t1 != t2 and (t1, t2) not in pair_set:
                     pair_set.add((t1, t2))
                     pairs.append((t1, t2))
 
+    returns = close_prices.sort_index().pct_change().replace(
+        [np.inf, -np.inf], np.nan
+    )
+    correlation_matrix = returns.corr(min_periods=60)
+    rolling_returns = returns.tail(60)
+    rolling_matrix = rolling_returns.corr(min_periods=40)
+    cross_sector_added = 0
+
+    for i, t1 in enumerate(tickers):
+        for t2 in tickers[i + 1:]:
+            if (t1, t2) in pair_set:
+                continue
+            corr = correlation_matrix.at[t1, t2]
+            rolling_corr = rolling_matrix.at[t1, t2]
+            if (
+                pd.notna(corr) and pd.notna(rolling_corr)
+                and corr >= 0.70 and rolling_corr >= 0.50
+            ):
+                pair_set.add((t1, t2))
+                pairs.append((t1, t2))
+                cross_sector_added += 1
+
+    print(
+        f"Mapped stocks: {len(tickers) - len(unmapped)}/{len(tickers)}; "
+        f"unmapped: {len(unmapped)}",
+        flush=True
+    )
+    if unmapped:
+        print(f"Unmapped symbols (review sector map): {', '.join(unmapped)}", flush=True)
+
     total_pairs = len(pairs)
-    print(f"Same-sector pairs to scan: {total_pairs}", flush=True)
+    print(
+        f"Multi-sector + correlation candidates: {total_pairs} "
+        f"(cross-sector correlation additions: {cross_sector_added})",
+        flush=True
+    )
 
     results = []
     counts = {
