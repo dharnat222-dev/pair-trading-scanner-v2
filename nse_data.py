@@ -100,7 +100,7 @@ def get_latest_stock_futures_universe(lookback_calendar_days: int = 7) -> list[s
     raise RuntimeError("Could not find a recent NSE Stock Futures Bhavcopy in the lookback window.")
 
 
-def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, include_lot_size: bool = False):
+def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, include_lot_size: bool = False, include_actual_close: bool = False):
     """Return back-adjusted front-month close, volume and OI panels.
 
     The selected contract is the nearest unexpired STF contract for each symbol
@@ -108,14 +108,18 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
     deferred-vs-front contract price difference observed on the prior trading
     date. This removes artificial roll gaps for pair signals.
 
-    Lot size is the actual NSE NewBrdLotQty of the selected contract. Note:
-    adjusted closes are for signal/statistical analysis only; never use them
-    for executable trade P&L.
+    Lot size is the actual NSE NewBrdLotQty of the selected contract. The
+    optional actual-close panel is unadjusted and must be used for current
+    one-lot notional calculations; adjusted closes are for signals only.
     """
     wanted = {str(t).replace(".NS", "").strip().upper() for t in tickers}
     if not wanted:
         empty = pd.DataFrame()
-        return (empty, empty, empty, empty) if include_lot_size else (empty, empty, empty)
+        if include_lot_size and include_actual_close:
+            return empty, empty, empty, empty, empty
+        if include_lot_size:
+            return empty, empty, empty, empty
+        return empty, empty, empty
 
     session = requests.Session()
     session.headers.update(HEADERS)
@@ -231,6 +235,7 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
 
     selected = selected.sort_values(["TradeDate", "Symbol"])
     close = selected.pivot(index="TradeDate", columns="Symbol", values="AdjustedClose").sort_index()
+    actual_close = selected.pivot(index="TradeDate", columns="Symbol", values="Close").sort_index()
     traded_volume = selected.pivot(index="TradeDate", columns="Symbol", values="Volume").sort_index()
     open_interest = selected.pivot(index="TradeDate", columns="Symbol", values="OpenInterest").sort_index()
     lot_size = selected.pivot(index="TradeDate", columns="Symbol", values="LotSize").sort_index()
@@ -245,10 +250,12 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
             f"New/insufficient-history F&O symbols not pair-eligible yet (<{MIN_HISTORY_ROWS} trading rows): {examples}{extra}",
             flush=True
         )
+    actual_close = actual_close.reindex(index=close.index, columns=close.columns)
     traded_volume = traded_volume.reindex(index=close.index, columns=close.columns)
     open_interest = open_interest.reindex(index=close.index, columns=close.columns)
     lot_size = lot_size.reindex(index=close.index, columns=close.columns)
     close = close.loc[:, sorted(close.columns)]
+    actual_close = actual_close.loc[:, close.columns]
     traded_volume = traded_volume.loc[:, close.columns]
     open_interest = open_interest.loc[:, close.columns]
     lot_size = lot_size.loc[:, close.columns]
@@ -257,6 +264,8 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
     print(f"NSE front-month series back-adjusted: {roll_count} expiry rolls; data shape {close.shape}", flush=True)
     if close.shape[0] < MIN_HISTORY_ROWS or close.shape[1] < 2:
         raise RuntimeError(f"Insufficient NSE futures history: {close.shape}; need at least {MIN_HISTORY_ROWS} dates and 2 symbols.")
+    if include_lot_size and include_actual_close:
+        return close, traded_volume, open_interest, lot_size, actual_close
     if include_lot_size:
         return close, traded_volume, open_interest, lot_size
     return close, traded_volume, open_interest
