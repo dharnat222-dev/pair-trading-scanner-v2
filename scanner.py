@@ -390,12 +390,11 @@ def main():
     )
 
     results = []
-    same_sector_candidates = len(pairs) - cross_sector_added
+    same_sector_candidates = pre_lot_filter_pairs - cross_sector_added
     counts = {
         "Length": 0, "Correlation": 0, "RollCorr": 0,
         "Cointegration": 0, "Beta": 0, "ADF": 0,
         "HalfLife": 0, "Liquidity": 0, "Volatility": 0,
-        "LotValueRejected": lot_value_rejected, "LotValueDataMissing": lot_value_unavailable,
         "NetScore": 0, "Error": 0, "Passed": 0
     }
     scan_start = time.time()
