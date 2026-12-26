@@ -18,7 +18,7 @@ from nse_data import get_latest_stock_futures_universe, load_nse_futures_history
 
 MAX_WORKERS = 3
 TELEGRAM_MAX_LENGTH = 4000
-MAX_ONE_LOT_VALUE_DIFFERENCE = 100000  # INR; reject pairs above this difference
+MAX_ONE_LOT_VALUE_DIFFERENCE = 150000  # INR; reject pairs above this difference
 
 try:
     from config import (
