@@ -406,23 +406,16 @@ class PairAnalyzer:
             # 7. ADF
             # ==============================================
 
+            adf_stat = np.nan
+            adf_p = np.nan
             try:
-
-                adf_result = adfuller(
-                    spread,
-                    autolag="AIC"
-                )
-
-                adf_p = adf_result[1]
-
-                # Diagnostic only: Engle-Granger coint() already performs
-                # the residual-based unit-root test with cointegration-aware
-                # critical values. A plain ADF p-value on estimated residuals
-                # is not a second independent, correctly calibrated gate.
-
+                adf_result = adfuller(spread, autolag="AIC")
+                adf_stat = float(adf_result[0])
+                adf_p = float(adf_result[1])
             except Exception:
-
-                return None, "ADF"
+                # Supplementary diagnostic only. ADF failure must not reject
+                # a pair that passed the Engle-Granger cointegration test.
+                pass
 
             # ==============================================
             # 8. HURST
@@ -615,7 +608,7 @@ class PairAnalyzer:
                 "Cointegration_PValue": p_value,
                 "Cointegration_TStat": coint_t,
 
-                "ADF_Statistic": adf_result[0],
+                "ADF_Statistic": adf_stat,
                 "ADF_PValue": adf_p,
 
                 "Beta": beta,
