@@ -41,6 +41,7 @@ jobs:
           name: pair-trading-reports
           path: |
             output/*.xlsx
+            output/*.csv
             output/*.log
           if-no-files-found: warn
           retention-days: 7
