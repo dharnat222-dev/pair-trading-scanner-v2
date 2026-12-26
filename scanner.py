@@ -176,17 +176,18 @@ END_DATE = datetime.now(IST).strftime("%Y-%m-%d")
 
 def fetch_data_individual(tickers, start_date, end_date):
     print(f"Fetching {len(tickers)} stocks from NSE daily futures Bhavcopy...", flush=True)
-    close_df, volume_df, oi_df, lot_size_df = load_nse_futures_history(
-        tickers, lookback_days=365, include_lot_size=True
+    close_df, volume_df, oi_df, lot_size_df, actual_close_df = load_nse_futures_history(
+        tickers, lookback_days=365, include_lot_size=True, include_actual_close=True
     )
     if close_df.empty:
         raise RuntimeError("NSE returned empty futures close data.")
     volume_df = volume_df.reindex(index=close_df.index, columns=close_df.columns)
     oi_df = oi_df.reindex(index=close_df.index, columns=close_df.columns)
     lot_size_df = lot_size_df.reindex(index=close_df.index, columns=close_df.columns)
+    actual_close_df = actual_close_df.reindex(index=close_df.index, columns=close_df.columns)
     print(f"NSE data loaded: {close_df.shape[1]} stocks, {close_df.shape[0]} trading dates.", flush=True)
-    print("Data panels: adjusted futures close, traded volume, open interest, actual lot size.", flush=True)
-    return close_df, volume_df, oi_df, lot_size_df
+    print("Data panels: adjusted close for signals; actual close + actual lot size for one-lot value; volume and OI.", flush=True)
+    return close_df, volume_df, oi_df, lot_size_df, actual_close_df
 
 
 TICKERS = get_ticker_universe()
@@ -230,7 +231,7 @@ def main():
     status = "COMPLETE"
 
     print("Fetching market data...", flush=True)
-    close_prices, volume_data, oi_data, lot_size_data = fetch_data_individual(TICKERS, START_DATE, END_DATE)
+    close_prices, volume_data, oi_data, lot_size_data, actual_close_prices = fetch_data_individual(TICKERS, START_DATE, END_DATE)
     fetch_done = time.time()
 
     if close_prices.empty:
@@ -351,15 +352,15 @@ def main():
     latest_lot_values = {}
     for ticker in tickers:
         valid = (
-            close_prices[ticker].notna()
+            actual_close_prices[ticker].notna()
             & lot_size_data[ticker].notna()
-            & (close_prices[ticker] > 0)
+            & (actual_close_prices[ticker] > 0)
             & (lot_size_data[ticker] > 0)
         )
         if valid.any():
             latest_date = valid[valid].index[-1]
             latest_lot_values[ticker] = float(
-                close_prices.at[latest_date, ticker] * lot_size_data.at[latest_date, ticker]
+                actual_close_prices.at[latest_date, ticker] * lot_size_data.at[latest_date, ticker]
             )
 
     pre_lot_filter_pairs = len(pairs)
