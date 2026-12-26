@@ -94,7 +94,7 @@ def get_latest_stock_futures_universe(lookback_calendar_days: int = 14) -> list[
 
 
 def load_nse_futures_history(tickers: list[str], lookback_days: int = 365):
-    """Return (close_prices, open_interest) indexed by trading date.
+    """Return (close_prices, traded_volume) indexed by trading date.
 
     For each stock and date, select the nearest unexpired STF contract.
     This creates a daily front-month series and rolls after expiry.
@@ -162,14 +162,14 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365):
     history = history.sort_values(["TradeDate", "Symbol"])
 
     close = history.pivot(index="TradeDate", columns="Symbol", values="Close").sort_index()
-    open_interest = history.pivot(index="TradeDate", columns="Symbol", values="OpenInterest").sort_index()
+    traded_volume = history.pivot(index="TradeDate", columns="Symbol", values="Volume").sort_index()
     close = close.dropna(axis=1, thresh=MIN_HISTORY_ROWS)
-    open_interest = open_interest.reindex(index=close.index, columns=close.columns)
+    traded_volume = traded_volume.reindex(index=close.index, columns=close.columns)
     close = close.loc[:, sorted(close.columns)]
-    open_interest = open_interest.loc[:, close.columns]
+    traded_volume = traded_volume.loc[:, close.columns]
 
     print(f"NSE history summary: {downloaded} Bhavcopy files loaded; {missing} weekdays/holidays unavailable", flush=True)
     print(f"NSE front-month Stock Futures data shape: {close.shape}", flush=True)
     if close.shape[0] < MIN_HISTORY_ROWS or close.shape[1] < 2:
         raise RuntimeError(f"Insufficient NSE futures history: {close.shape}; need at least {MIN_HISTORY_ROWS} dates and 2 symbols.")
-    return close, open_interest
+    return close, traded_volume
