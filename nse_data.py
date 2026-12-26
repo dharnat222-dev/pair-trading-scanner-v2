@@ -94,14 +94,21 @@ def get_latest_stock_futures_universe(lookback_calendar_days: int = 14) -> list[
 
 
 def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, include_lot_size: bool = False):
-    """Return (close_prices, traded_volume, open_interest), optionally lot_size, indexed by trading date.
+    """Return back-adjusted front-month close, volume and OI panels.
 
-    For each stock and date, select the nearest unexpired STF contract.
-    This creates a daily front-month series and rolls after expiry.
+    The selected contract is the nearest unexpired STF contract for each symbol
+    and date. At every expiry roll, the previous history is shifted by the
+    deferred-vs-front contract price difference observed on the prior trading
+    date. This removes artificial roll gaps for pair signals.
+
+    Lot size is the actual NSE NewBrdLotQty of the selected contract. Note:
+    adjusted closes are for signal/statistical analysis only; never use them
+    for executable trade P&L.
     """
     wanted = {str(t).replace(".NS", "").strip().upper() for t in tickers}
     if not wanted:
-        return pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
+        empty = pd.DataFrame()
+        return (empty, empty, empty, empty) if include_lot_size else (empty, empty, empty)
 
     session = requests.Session()
     session.headers.update(HEADERS)
@@ -112,12 +119,9 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
 
     today = datetime.now(IST).date()
     first_day = today - timedelta(days=max(lookback_days, 365))
-    all_rows = []
-    attempted = 0
-    downloaded = 0
-    missing = 0
+    contract_frames = []
+    attempted = downloaded = missing = 0
 
-    # Download weekday files only; NSE 404s on holidays are expected.
     day = first_day
     while day <= today:
         if day.weekday() < 5:
@@ -130,12 +134,14 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
                 missing += 1
             else:
                 downloaded += 1
-                required = {"TradDt", "TckrSymb", "FinInstrmTp", "XpryDt", "ClsPric", "TtlTradgVol", "OpnIntrst", "NewBrdLotQty"}
+                required = {"TradDt", "TckrSymb", "FinInstrmTp", "XpryDt", "ClsPric",
+                            "TtlTradgVol", "OpnIntrst", "NewBrdLotQty"}
                 absent = required - set(frame.columns)
                 if absent:
                     raise RuntimeError(f"NSE Bhavcopy schema changed on {day}; missing {sorted(absent)}")
                 types = frame["FinInstrmTp"].astype(str).str.strip().str.upper()
-                frame = frame[(types == "STF") & frame["TckrSymb"].astype(str).str.upper().isin(wanted)].copy()
+                frame = frame[(types == "STF") &
+                              frame["TckrSymb"].astype(str).str.strip().str.upper().isin(wanted)].copy()
                 if not frame.empty:
                     frame["TradeDate"] = pd.to_datetime(frame["TradDt"], errors="coerce")
                     frame["ExpiryDate"] = pd.to_datetime(frame["XpryDt"], errors="coerce")
@@ -145,28 +151,83 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
                     frame["LotSize"] = pd.to_numeric(frame["NewBrdLotQty"], errors="coerce")
                     frame["Symbol"] = frame["TckrSymb"].astype(str).str.strip().str.upper()
                     frame = frame.dropna(subset=["TradeDate", "ExpiryDate", "Close", "OpenInterest", "LotSize"])
-                    frame = frame[frame["LotSize"] > 0]
-                    # Front month: nearest expiry that has not expired on this trade date.
-                    frame = frame[frame["ExpiryDate"].dt.date >= day]
+                    frame = frame[(frame["LotSize"] > 0) & (frame["ExpiryDate"].dt.date >= day)]
                     if not frame.empty:
-                        frame = frame.sort_values(["Symbol", "ExpiryDate", "TtlTradgVol"], ascending=[True, True, False])
-                        frame = frame.drop_duplicates(["Symbol", "TradeDate"], keep="first")
-                        all_rows.append(frame[["TradeDate", "Symbol", "Close", "Volume", "OpenInterest", "LotSize"]])
+                        contract_frames.append(
+                            frame[["TradeDate", "ExpiryDate", "Symbol", "Close", "Volume",
+                                   "OpenInterest", "LotSize"]].copy()
+                        )
             if attempted % 20 == 0:
                 print(f"NSE history progress: {attempted} weekdays checked; {downloaded} files loaded; {missing} unavailable", flush=True)
             time.sleep(0.12)
         day += timedelta(days=1)
 
-    if not all_rows:
+    if not contract_frames:
         raise RuntimeError("NSE returned no Stock Futures (STF) history for the requested universe.")
-    history = pd.concat(all_rows, ignore_index=True)
-    history = history.drop_duplicates(["TradeDate", "Symbol"], keep="last")
-    history = history.sort_values(["TradeDate", "Symbol"])
 
-    close = history.pivot(index="TradeDate", columns="Symbol", values="Close").sort_index()
-    traded_volume = history.pivot(index="TradeDate", columns="Symbol", values="Volume").sort_index()
-    open_interest = history.pivot(index="TradeDate", columns="Symbol", values="OpenInterest").sort_index()
-    lot_size = history.pivot(index="TradeDate", columns="Symbol", values="LotSize").sort_index()
+    contracts = pd.concat(contract_frames, ignore_index=True)
+    contracts = contracts.drop_duplicates(["TradeDate", "Symbol", "ExpiryDate"], keep="last")
+    contracts = contracts.sort_values(["Symbol", "TradeDate", "ExpiryDate"])
+
+    # Select the nearest unexpired contract independently for every symbol/day.
+    selected = contracts.sort_values(
+        ["TradeDate", "Symbol", "ExpiryDate", "Volume"],
+        ascending=[True, True, True, False]
+    ).drop_duplicates(["TradeDate", "Symbol"], keep="first")
+    selected = selected.sort_values(["Symbol", "TradeDate"]).reset_index(drop=True)
+    selected["AdjustedClose"] = selected["Close"].astype(float)
+
+    # Back-adjust prior observations at each roll. The gap is measured on
+    # the previous trading date, when both old and incoming contracts should
+    # normally coexist in the NSE Bhavcopy.
+    roll_count = 0
+    missing_roll_gap = []
+    for symbol, group in selected.groupby("Symbol", sort=False):
+        row_indices = group.index.tolist()
+        for pos in range(1, len(row_indices)):
+            current_idx, previous_idx = row_indices[pos], row_indices[pos - 1]
+            current = selected.loc[current_idx]
+            previous = selected.loc[previous_idx]
+            if pd.Timestamp(current["ExpiryDate"]) == pd.Timestamp(previous["ExpiryDate"]):
+                continue
+
+            prior_date = previous["TradeDate"]
+            old_expiry = previous["ExpiryDate"]
+            new_expiry = current["ExpiryDate"]
+            same_day_contracts = contracts[
+                (contracts["Symbol"] == symbol) &
+                (contracts["TradeDate"] == prior_date)
+            ]
+            old_match = same_day_contracts[same_day_contracts["ExpiryDate"] == old_expiry]
+            new_match = same_day_contracts[same_day_contracts["ExpiryDate"] == new_expiry]
+            if old_match.empty or new_match.empty:
+                missing_roll_gap.append(f"{symbol}:{pd.Timestamp(current['TradeDate']).date()}")
+                continue
+
+            old_close = float(old_match.iloc[0]["Close"])
+            new_close = float(new_match.iloc[0]["Close"])
+            gap = new_close - old_close
+            if not (pd.notna(gap) and abs(gap) < max(abs(old_close), abs(new_close), 1.0)):
+                missing_roll_gap.append(f"{symbol}:{pd.Timestamp(current['TradeDate']).date()}")
+                continue
+
+            # Shift all observations before the roll by the observed contract gap.
+            selected.loc[row_indices[:pos], "AdjustedClose"] += gap
+            roll_count += 1
+
+    if missing_roll_gap:
+        print(
+            f"WARNING: {len(missing_roll_gap)} expiry rolls lacked a same-day two-contract gap; "
+            f"those individual rolls were left unadjusted. Examples: {', '.join(missing_roll_gap[:8])}",
+            flush=True
+        )
+
+    selected = selected.sort_values(["TradeDate", "Symbol"])
+    close = selected.pivot(index="TradeDate", columns="Symbol", values="AdjustedClose").sort_index()
+    traded_volume = selected.pivot(index="TradeDate", columns="Symbol", values="Volume").sort_index()
+    open_interest = selected.pivot(index="TradeDate", columns="Symbol", values="OpenInterest").sort_index()
+    lot_size = selected.pivot(index="TradeDate", columns="Symbol", values="LotSize").sort_index()
+
     close = close.dropna(axis=1, thresh=MIN_HISTORY_ROWS)
     traded_volume = traded_volume.reindex(index=close.index, columns=close.columns)
     open_interest = open_interest.reindex(index=close.index, columns=close.columns)
@@ -177,7 +238,7 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
     lot_size = lot_size.loc[:, close.columns]
 
     print(f"NSE history summary: {downloaded} Bhavcopy files loaded; {missing} weekdays/holidays unavailable", flush=True)
-    print(f"NSE front-month Stock Futures data shape: {close.shape}", flush=True)
+    print(f"NSE front-month series back-adjusted: {roll_count} expiry rolls; data shape {close.shape}", flush=True)
     if close.shape[0] < MIN_HISTORY_ROWS or close.shape[1] < 2:
         raise RuntimeError(f"Insufficient NSE futures history: {close.shape}; need at least {MIN_HISTORY_ROWS} dates and 2 symbols.")
     if include_lot_size:
