@@ -211,7 +211,7 @@ def main():
     print(f"Rolling return-correlation window: {ROLLING_CORRELATION_WINDOW}", flush=True)
     print(f"Cointegration p <= {COINTEGRATION_THRESHOLD}", flush=True)
     print(f"Beta: {BETA_MIN}-{BETA_MAX}", flush=True)
-    print(f"ADF p <= {ADF_THRESHOLD}", flush=True)
+    print("ADF residual p-value: diagnostic only; Engle-Granger p-value is the cointegration gate.", flush=True)
     print(f"Hurst: scored in Net Score; not a hard rejection filter (reference {HURST_THRESHOLD})", flush=True)
     print(f"Half-Life: {HALF_LIFE_MIN}-{HALF_LIFE_MAX}", flush=True)
     print(f"Volatility <= {VOLATILITY_THRESHOLD}", flush=True)
@@ -423,7 +423,7 @@ def main():
     same_sector_candidates = pre_lot_filter_pairs - cross_sector_added
     counts = {
         "Length": 0, "Correlation": 0, "RollCorr": 0,
-        "Cointegration": 0, "Beta": 0, "ADF": 0,
+        "Cointegration": 0, "Beta": 0,
         "HalfLife": 0, "Liquidity": 0, "Volatility": 0,
         "NetScore": 0, "Error": 0, "Passed": 0
     }
