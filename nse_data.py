@@ -93,8 +93,8 @@ def get_latest_stock_futures_universe(lookback_calendar_days: int = 14) -> list[
     raise RuntimeError("Could not find a recent NSE Stock Futures Bhavcopy in the lookback window.")
 
 
-def load_nse_futures_history(tickers: list[str], lookback_days: int = 365):
-    """Return (close_prices, traded_volume, open_interest) indexed by trading date.
+def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, include_lot_size: bool = False):
+    """Return (close_prices, traded_volume, open_interest), optionally lot_size, indexed by trading date.
 
     For each stock and date, select the nearest unexpired STF contract.
     This creates a daily front-month series and rolls after expiry.
@@ -130,7 +130,7 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365):
                 missing += 1
             else:
                 downloaded += 1
-                required = {"TradDt", "TckrSymb", "FinInstrmTp", "XpryDt", "ClsPric", "TtlTradgVol", "OpnIntrst"}
+                required = {"TradDt", "TckrSymb", "FinInstrmTp", "XpryDt", "ClsPric", "TtlTradgVol", "OpnIntrst", "NewBrdLotQty"}
                 absent = required - set(frame.columns)
                 if absent:
                     raise RuntimeError(f"NSE Bhavcopy schema changed on {day}; missing {sorted(absent)}")
@@ -142,14 +142,16 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365):
                     frame["Close"] = pd.to_numeric(frame["ClsPric"], errors="coerce")
                     frame["Volume"] = pd.to_numeric(frame["TtlTradgVol"], errors="coerce").fillna(0)
                     frame["OpenInterest"] = pd.to_numeric(frame["OpnIntrst"], errors="coerce")
+                    frame["LotSize"] = pd.to_numeric(frame["NewBrdLotQty"], errors="coerce")
                     frame["Symbol"] = frame["TckrSymb"].astype(str).str.strip().str.upper()
-                    frame = frame.dropna(subset=["TradeDate", "ExpiryDate", "Close", "OpenInterest"])
+                    frame = frame.dropna(subset=["TradeDate", "ExpiryDate", "Close", "OpenInterest", "LotSize"])
+                    frame = frame[frame["LotSize"] > 0]
                     # Front month: nearest expiry that has not expired on this trade date.
                     frame = frame[frame["ExpiryDate"].dt.date >= day]
                     if not frame.empty:
                         frame = frame.sort_values(["Symbol", "ExpiryDate", "TtlTradgVol"], ascending=[True, True, False])
                         frame = frame.drop_duplicates(["Symbol", "TradeDate"], keep="first")
-                        all_rows.append(frame[["TradeDate", "Symbol", "Close", "Volume", "OpenInterest"]])
+                        all_rows.append(frame[["TradeDate", "Symbol", "Close", "Volume", "OpenInterest", "LotSize"]])
             if attempted % 20 == 0:
                 print(f"NSE history progress: {attempted} weekdays checked; {downloaded} files loaded; {missing} unavailable", flush=True)
             time.sleep(0.12)
@@ -164,15 +166,20 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365):
     close = history.pivot(index="TradeDate", columns="Symbol", values="Close").sort_index()
     traded_volume = history.pivot(index="TradeDate", columns="Symbol", values="Volume").sort_index()
     open_interest = history.pivot(index="TradeDate", columns="Symbol", values="OpenInterest").sort_index()
+    lot_size = history.pivot(index="TradeDate", columns="Symbol", values="LotSize").sort_index()
     close = close.dropna(axis=1, thresh=MIN_HISTORY_ROWS)
     traded_volume = traded_volume.reindex(index=close.index, columns=close.columns)
     open_interest = open_interest.reindex(index=close.index, columns=close.columns)
+    lot_size = lot_size.reindex(index=close.index, columns=close.columns)
     close = close.loc[:, sorted(close.columns)]
     traded_volume = traded_volume.loc[:, close.columns]
     open_interest = open_interest.loc[:, close.columns]
+    lot_size = lot_size.loc[:, close.columns]
 
     print(f"NSE history summary: {downloaded} Bhavcopy files loaded; {missing} weekdays/holidays unavailable", flush=True)
     print(f"NSE front-month Stock Futures data shape: {close.shape}", flush=True)
     if close.shape[0] < MIN_HISTORY_ROWS or close.shape[1] < 2:
         raise RuntimeError(f"Insufficient NSE futures history: {close.shape}; need at least {MIN_HISTORY_ROWS} dates and 2 symbols.")
+    if include_lot_size:
+        return close, traded_volume, open_interest, lot_size
     return close, traded_volume, open_interest
