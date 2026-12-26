@@ -175,12 +175,14 @@ END_DATE = datetime.now(IST).strftime("%Y-%m-%d")
 
 def fetch_data_individual(tickers, start_date, end_date):
     print(f"Fetching {len(tickers)} stocks from NSE daily futures Bhavcopy...", flush=True)
-    close_df, volume_df = load_nse_futures_history(tickers, lookback_days=365)
+    close_df, volume_df, oi_df = load_nse_futures_history(tickers, lookback_days=365)
     if close_df.empty:
         raise RuntimeError("NSE returned empty futures close data.")
     volume_df = volume_df.reindex(index=close_df.index, columns=close_df.columns)
+    oi_df = oi_df.reindex(index=close_df.index, columns=close_df.columns)
     print(f"NSE data loaded: {close_df.shape[1]} stocks, {close_df.shape[0]} trading dates.", flush=True)
-    return close_df, volume_df
+    print("Data panels: futures close, traded volume, open interest.", flush=True)
+    return close_df, volume_df, oi_df
 
 
 TICKERS = get_ticker_universe()
@@ -208,7 +210,13 @@ def main():
     print(f"Hurst < {HURST_THRESHOLD}", flush=True)
     print(f"Half-Life: {HALF_LIFE_MIN}-{HALF_LIFE_MAX}", flush=True)
     print(f"Volatility <= {VOLATILITY_THRESHOLD}", flush=True)
-    print(f"Min liquidity >= {MIN_LIQUIDITY:,}", flush=True)
+    print(
+        f"Average daily traded-volume filter: "
+        f"{'ON' if ENABLE_LIQUIDITY_FILTER else 'OFF'} "
+        f"(threshold {MIN_AVG_DAILY_VOLUME:,}; 20-day average)",
+        flush=True
+    )
+    print("Open Interest: collected and reported separately; no OI hard filter.", flush=True)
     print(f"Net score >= {MIN_NET_SCORE}", flush=True)
     print(f"Z-score entry threshold: +/-{ZSCORE_ENTRY}", flush=True)
 
@@ -217,7 +225,7 @@ def main():
     status = "COMPLETE"
 
     print("Fetching market data...", flush=True)
-    close_prices, oi_data = fetch_data_individual(TICKERS, START_DATE, END_DATE)
+    close_prices, volume_data, oi_data = fetch_data_individual(TICKERS, START_DATE, END_DATE)
     fetch_done = time.time()
 
     if close_prices.empty:
@@ -341,9 +349,10 @@ def main():
     )
 
     results = []
+    same_sector_candidates = len(pairs) - cross_sector_added
     counts = {
-        "Sector": 0, "Length": 0, "Correlation": 0, "RollCorr": 0,
-        "Cointegration": 0, "Beta": 0, "ADF": 0, "Hurst": 0,
+        "Length": 0, "Correlation": 0, "RollCorr": 0,
+        "Cointegration": 0, "Beta": 0, "ADF": 0,
         "HalfLife": 0, "Liquidity": 0, "Volatility": 0,
         "NetScore": 0, "Error": 0, "Passed": 0
     }
@@ -353,7 +362,9 @@ def main():
         if (index + 1) % 500 == 0:
             print(f"Processing {index + 1}/{total_pairs}", flush=True)
         try:
-            result, stage = analyzer.analyze_pair(t1, t2, close_prices, oi_data)
+            result, stage = analyzer.analyze_pair(
+                t1, t2, close_prices, volume_data, oi_data=oi_data
+            )
             if result is not None:
                 results.append(result)
                 counts["Passed"] += 1
@@ -368,8 +379,29 @@ def main():
     scan_done = time.time()
     print("FILTER REPORT", flush=True)
     print(f"Pairs tested: {total_pairs}; Qualified: {len(results)}", flush=True)
+    print(
+        f"Candidate origins: same/broad-sector={same_sector_candidates}; "
+        f"cross-sector correlation={cross_sector_added}",
+        flush=True
+    )
     for key, value in counts.items():
-        print(f"{key}: {value}", flush=True)
+        pct = (value / total_pairs * 100) if total_pairs else 0.0
+        print(f"{key}: {value} ({pct:.1f}%)", flush=True)
+
+    # Machine-readable audit for every candidate and rejection stage.
+    audit_rows = [
+        {"Stage": "Same/Broad-sector candidates", "Count": same_sector_candidates,
+         "Percent_of_candidates": (same_sector_candidates / total_pairs * 100) if total_pairs else 0.0},
+        {"Stage": "Cross-sector correlation candidates", "Count": cross_sector_added,
+         "Percent_of_candidates": (cross_sector_added / total_pairs * 100) if total_pairs else 0.0},
+    ]
+    audit_rows.extend(
+        {"Stage": stage, "Count": value,
+         "Percent_of_candidates": (value / total_pairs * 100) if total_pairs else 0.0}
+        for stage, value in counts.items()
+    )
+    os.makedirs("output", exist_ok=True)
+    pd.DataFrame(audit_rows).to_csv("output/filter_audit.csv", index=False)
 
     df = pd.DataFrame(results)
     output_dir = "output"
@@ -389,7 +421,9 @@ def main():
             "CADF_Confidence", "Correlation", "Rolling_Correlation",
             "Cointegration_PValue", "ADF_Statistic", "ADF_PValue", "Beta",
             "Alpha", "Half_Life", "Position_Size", "Volatility", "Spread",
-            "Rolling_Mean", "Rolling_Std", "ZScore_Percentile", "OI_1", "OI_2",
+            "Rolling_Mean", "Rolling_Std", "ZScore_Percentile",
+            "AVG_VOLUME_20D_1", "AVG_VOLUME_20D_2",
+            "AVG_OI_20D_1", "AVG_OI_20D_2",
             "ZScore_Window", "Min_Net_Score_Required", "ZScore_Entry_Threshold"
         ]
         for column in final_columns:
