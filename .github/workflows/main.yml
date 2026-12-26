@@ -63,3 +63,4 @@ jobs:
             output/*.log
           if-no-files-found: warn
           retention-days: 7
+# Re-run the previously successful baseline configuration.
