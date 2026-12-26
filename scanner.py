@@ -347,7 +347,7 @@ def main():
     if unmapped:
         print(f"Unmapped symbols (review sector map): {', '.join(unmapped)}", flush=True)
 
-    # Reject pairs whose current one-lot notional values differ by more than Rs 50,000.
+    # Reject pairs whose current one-lot notional values differ by more than the configured limit.
     # Each symbol uses its own latest date with both a valid futures close and lot size.
     latest_lot_values = {}
     for ticker in tickers:
@@ -369,6 +369,7 @@ def main():
     lot_value_unavailable = 0
     lot_value_reject_rows = []
     lot_value_symbol_rows = []
+    candidate_audit_rows = []
     for ticker, value in latest_lot_values.items():
         valid = actual_close_prices[ticker].notna() & lot_size_data[ticker].notna() & (actual_close_prices[ticker] > 0) & (lot_size_data[ticker] > 0)
         latest_date = valid[valid].index[-1]
@@ -384,14 +385,23 @@ def main():
             lot_value_unavailable += 1
             lot_value_reject_rows.append({"Ticker1": t1, "Ticker2": t2, "Reason": "MISSING_VALUE",
                 "LotValue1": value1, "LotValue2": value2, "AbsoluteDifference": None})
+            candidate_audit_rows.append({"Ticker1": t1, "Ticker2": t2, "Stage": "LotValue",
+                "Outcome": "REJECTED", "Reason": "MISSING_VALUE", "LotValue1": value1,
+                "LotValue2": value2, "AbsoluteDifference": None})
             continue
         difference = abs(value1 - value2)
         if difference > MAX_ONE_LOT_VALUE_DIFFERENCE:
             lot_value_rejected += 1
             lot_value_reject_rows.append({"Ticker1": t1, "Ticker2": t2, "Reason": "DIFFERENCE_OVER_LIMIT",
                 "LotValue1": value1, "LotValue2": value2, "AbsoluteDifference": difference})
+            candidate_audit_rows.append({"Ticker1": t1, "Ticker2": t2, "Stage": "LotValue",
+                "Outcome": "REJECTED", "Reason": "DIFFERENCE_OVER_LIMIT", "LotValue1": value1,
+                "LotValue2": value2, "AbsoluteDifference": difference})
             continue
         eligible_pairs.append((t1, t2))
+        candidate_audit_rows.append({"Ticker1": t1, "Ticker2": t2, "Stage": "LotValue",
+            "Outcome": "PASSED", "Reason": "", "LotValue1": value1,
+            "LotValue2": value2, "AbsoluteDifference": difference})
     os.makedirs("output", exist_ok=True)
     pd.DataFrame(lot_value_reject_rows).to_csv("output/lot_value_rejected_pairs.csv", index=False)
     pd.DataFrame(lot_value_symbol_rows).to_csv("output/lot_value_symbol_audit.csv", index=False)
@@ -429,15 +439,25 @@ def main():
             if result is not None:
                 results.append(result)
                 counts["Passed"] += 1
+                candidate_audit_rows.append({"Ticker1": t1, "Ticker2": t2, "Stage": "Strategy",
+                    "Outcome": "PASSED", "Reason": "QUALIFIED"})
             elif stage in counts:
                 counts[stage] += 1
+                candidate_audit_rows.append({"Ticker1": t1, "Ticker2": t2, "Stage": "Strategy",
+                    "Outcome": "REJECTED", "Reason": str(stage)})
             else:
                 counts["Error"] += 1
+                candidate_audit_rows.append({"Ticker1": t1, "Ticker2": t2, "Stage": "Strategy",
+                    "Outcome": "ERROR", "Reason": str(stage)})
         except Exception as exc:
             counts["Error"] += 1
+            candidate_audit_rows.append({"Ticker1": t1, "Ticker2": t2, "Stage": "Strategy",
+                "Outcome": "ERROR", "Reason": str(exc)[:300]})
             print(f"Pair error {t1}-{t2}: {str(exc)[:150]}", flush=True)
 
     scan_done = time.time()
+    pd.DataFrame(candidate_audit_rows).to_csv("output/pair_level_diagnostics.csv", index=False)
+    print("Pair-level diagnostics saved: output/pair_level_diagnostics.csv", flush=True)
     print("FILTER REPORT", flush=True)
     print(f"Pairs tested: {total_pairs}; Qualified: {len(results)}", flush=True)
     print(
