@@ -1,8 +1,6 @@
 name: Pair Trading Scanner V23 - NSE Futures Bhavcopy
 
 on:
-  push:
-    branches: [ main ]
   workflow_dispatch:
   schedule:
     # 18:30 IST (13:00 UTC), after NSE daily derivatives files are normally published.
