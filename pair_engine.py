@@ -51,10 +51,12 @@ HURST_THRESHOLD = 0.45
 HALF_LIFE_MIN = 1
 HALF_LIFE_MAX = 30
 
-MIN_LIQUIDITY = 500000
+MIN_AVG_DAILY_VOLUME = 500000
 
-# Original setting preserved.
+# Kept OFF until a historical liquidity audit validates the threshold.
 ENABLE_LIQUIDITY_FILTER = False
+# Backward-compatible alias; this threshold refers to traded volume, not OI.
+MIN_LIQUIDITY = MIN_AVG_DAILY_VOLUME
 
 OI_THRESHOLD = 10000
 
@@ -259,7 +261,8 @@ class PairAnalyzer:
         ticker2,
         close_prices,
         volume_data,
-        date_idx=None
+        date_idx=None,
+        oi_data=None
     ):
 
         # Walk-forward mode: never expose future candles to the analysis.
@@ -267,6 +270,8 @@ class PairAnalyzer:
             close_prices = close_prices.iloc[:date_idx + 1]
             if volume_data is not None:
                 volume_data = volume_data.iloc[:date_idx + 1]
+            if oi_data is not None:
+                oi_data = oi_data.iloc[:date_idx + 1]
 
         try:
 
@@ -471,26 +476,31 @@ class PairAnalyzer:
             # 11. LIQUIDITY
             # ==============================================
 
-            oi1, oi2 = 0, 0
+            avg_volume1, avg_volume2 = np.nan, np.nan
+            avg_oi1, avg_oi2 = np.nan, np.nan
 
-            if (
-                volume_data is not None
-                and ticker1 in volume_data.columns
-                and ticker2 in volume_data.columns
-            ):
+            if volume_data is not None:
+                if ticker1 in volume_data.columns:
+                    avg_volume1 = volume_data[ticker1].tail(20).mean()
+                if ticker2 in volume_data.columns:
+                    avg_volume2 = volume_data[ticker2].tail(20).mean()
 
-                oi1 = volume_data[ticker1].tail(20).mean()
-                oi2 = volume_data[ticker2].tail(20).mean()
+            if oi_data is not None:
+                if ticker1 in oi_data.columns:
+                    avg_oi1 = oi_data[ticker1].tail(20).mean()
+                if ticker2 in oi_data.columns:
+                    avg_oi2 = oi_data[ticker2].tail(20).mean()
 
-                # Original hard filter setting preserved.
-                if self.enable_liquidity_filter:
-
-                    if (
-                        oi1 < self.min_liquidity
-                        or oi2 < self.min_liquidity
-                    ):
-
-                        return None, "Liquidity"
+            # Optional filter is based on average traded volume, not OI.
+            # It remains disabled until the threshold is validated historically.
+            if self.enable_liquidity_filter:
+                if (
+                    not np.isfinite(avg_volume1)
+                    or not np.isfinite(avg_volume2)
+                    or avg_volume1 < self.min_liquidity
+                    or avg_volume2 < self.min_liquidity
+                ):
+                    return None, "Liquidity"
 
             # ==============================================
             # 12. Z-SCORE
@@ -648,8 +658,10 @@ class PairAnalyzer:
                     (1 - adf_p) * 100
                 ),
 
-                "OI_1": oi1,
-                "OI_2": oi2,
+                "AVG_VOLUME_20D_1": avg_volume1,
+                "AVG_VOLUME_20D_2": avg_volume2,
+                "AVG_OI_20D_1": avg_oi1,
+                "AVG_OI_20D_2": avg_oi2,
 
                 "Data_Points": length,
 
