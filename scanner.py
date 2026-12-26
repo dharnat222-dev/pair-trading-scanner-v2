@@ -18,6 +18,7 @@ from nse_data import get_latest_stock_futures_universe, load_nse_futures_history
 
 MAX_WORKERS = 3
 TELEGRAM_MAX_LENGTH = 4000
+MAX_ONE_LOT_VALUE_DIFFERENCE = 50000  # INR; reject pairs above this difference
 
 try:
     from config import (
@@ -175,14 +176,17 @@ END_DATE = datetime.now(IST).strftime("%Y-%m-%d")
 
 def fetch_data_individual(tickers, start_date, end_date):
     print(f"Fetching {len(tickers)} stocks from NSE daily futures Bhavcopy...", flush=True)
-    close_df, volume_df, oi_df = load_nse_futures_history(tickers, lookback_days=365)
+    close_df, volume_df, oi_df, lot_size_df = load_nse_futures_history(
+        tickers, lookback_days=365, include_lot_size=True
+    )
     if close_df.empty:
         raise RuntimeError("NSE returned empty futures close data.")
     volume_df = volume_df.reindex(index=close_df.index, columns=close_df.columns)
     oi_df = oi_df.reindex(index=close_df.index, columns=close_df.columns)
+    lot_size_df = lot_size_df.reindex(index=close_df.index, columns=close_df.columns)
     print(f"NSE data loaded: {close_df.shape[1]} stocks, {close_df.shape[0]} trading dates.", flush=True)
-    print("Data panels: futures close, traded volume, open interest.", flush=True)
-    return close_df, volume_df, oi_df
+    print("Data panels: adjusted futures close, traded volume, open interest, actual lot size.", flush=True)
+    return close_df, volume_df, oi_df, lot_size_df
 
 
 TICKERS = get_ticker_universe()
@@ -219,13 +223,14 @@ def main():
     print("Open Interest: collected and reported separately; no OI hard filter.", flush=True)
     print(f"Net score >= {MIN_NET_SCORE}", flush=True)
     print(f"Z-score entry threshold: +/-{ZSCORE_ENTRY}", flush=True)
+    print(f"Maximum one-lot value difference: Rs {MAX_ONE_LOT_VALUE_DIFFERENCE:,}", flush=True)
 
     start_time = time.time()
     df_entry, df_wait = pd.DataFrame(), pd.DataFrame()
     status = "COMPLETE"
 
     print("Fetching market data...", flush=True)
-    close_prices, volume_data, oi_data = fetch_data_individual(TICKERS, START_DATE, END_DATE)
+    close_prices, volume_data, oi_data, lot_size_data = fetch_data_individual(TICKERS, START_DATE, END_DATE)
     fetch_done = time.time()
 
     if close_prices.empty:
@@ -341,7 +346,43 @@ def main():
     if unmapped:
         print(f"Unmapped symbols (review sector map): {', '.join(unmapped)}", flush=True)
 
+    # Reject pairs whose current one-lot notional values differ by more than Rs 50,000.
+    # Each symbol uses its own latest date with both a valid futures close and lot size.
+    latest_lot_values = {}
+    for ticker in tickers:
+        valid = (
+            close_prices[ticker].notna()
+            & lot_size_data[ticker].notna()
+            & (close_prices[ticker] > 0)
+            & (lot_size_data[ticker] > 0)
+        )
+        if valid.any():
+            latest_date = valid[valid].index[-1]
+            latest_lot_values[ticker] = float(
+                close_prices.at[latest_date, ticker] * lot_size_data.at[latest_date, ticker]
+            )
+
+    pre_lot_filter_pairs = len(pairs)
+    eligible_pairs = []
+    lot_value_rejected = 0
+    lot_value_unavailable = 0
+    for t1, t2 in pairs:
+        value1, value2 = latest_lot_values.get(t1), latest_lot_values.get(t2)
+        if value1 is None or value2 is None or not np.isfinite(value1 + value2):
+            lot_value_unavailable += 1
+            continue
+        if abs(value1 - value2) > MAX_ONE_LOT_VALUE_DIFFERENCE:
+            lot_value_rejected += 1
+            continue
+        eligible_pairs.append((t1, t2))
+    pairs = eligible_pairs
     total_pairs = len(pairs)
+    print(
+        f"One-lot value filter: rejected {lot_value_rejected}; "
+        f"missing lot-value data {lot_value_unavailable}; "
+        f"eligible {total_pairs}/{pre_lot_filter_pairs}",
+        flush=True
+    )
     print(
         f"Multi-sector + correlation candidates: {total_pairs} "
         f"(cross-sector correlation additions: {cross_sector_added})",
@@ -354,6 +395,7 @@ def main():
         "Length": 0, "Correlation": 0, "RollCorr": 0,
         "Cointegration": 0, "Beta": 0, "ADF": 0,
         "HalfLife": 0, "Liquidity": 0, "Volatility": 0,
+        "LotValueRejected": lot_value_rejected, "LotValueDataMissing": lot_value_unavailable,
         "NetScore": 0, "Error": 0, "Passed": 0
     }
     scan_start = time.time()
@@ -393,7 +435,11 @@ def main():
         {"Stage": "Same/Broad-sector candidates", "Count": same_sector_candidates,
          "Percent_of_candidates": (same_sector_candidates / total_pairs * 100) if total_pairs else 0.0},
         {"Stage": "Cross-sector correlation candidates", "Count": cross_sector_added,
-         "Percent_of_candidates": (cross_sector_added / total_pairs * 100) if total_pairs else 0.0},
+         "Percent_of_candidates": (cross_sector_added / pre_lot_filter_pairs * 100) if pre_lot_filter_pairs else 0.0},
+        {"Stage": "One-lot value difference rejected", "Count": lot_value_rejected,
+         "Percent_of_candidates": (lot_value_rejected / pre_lot_filter_pairs * 100) if pre_lot_filter_pairs else 0.0},
+        {"Stage": "One-lot value data missing", "Count": lot_value_unavailable,
+         "Percent_of_candidates": (lot_value_unavailable / pre_lot_filter_pairs * 100) if pre_lot_filter_pairs else 0.0},
     ]
     audit_rows.extend(
         {"Stage": stage, "Count": value,
