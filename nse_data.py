@@ -56,11 +56,13 @@ def _find_price_anomaly_symbols(close: pd.DataFrame, max_abs_daily_return: float
     flagged = set()
     for symbol in close.columns:
         series = pd.to_numeric(close[symbol], errors="coerce")
-        finite = series.dropna()
-        if finite.empty or not np.isfinite(finite.to_numpy(dtype=float)).all() or (finite <= 0).any():
+        observed = series.dropna()
+        if observed.empty or not np.isfinite(observed.to_numpy(dtype=float)).all() or (observed <= 0).any():
             flagged.add(symbol)
             continue
-        returns = finite.sort_index().pct_change(fill_method=None)
+        # Keep missing exchange-session rows in place. Dropping them first
+        # would turn a multi-session move into a false one-day return.
+        returns = series.sort_index().pct_change(fill_method=None)
         if (returns.abs() > max_abs_daily_return).any():
             flagged.add(symbol)
     return flagged
