@@ -13,6 +13,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pandas as pd
+import numpy as np
 import requests
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -44,6 +45,34 @@ def _validate_history_freshness(latest_trade_date, today=None, max_age_days: int
             f"is {age_days} calendar days old (maximum {max_age_days})."
         )
     return age_days
+
+def _validate_price_panel(close: pd.DataFrame, max_abs_daily_return: float = 0.25) -> None:
+    """Fail closed on invalid prices and unusually large unverified price jumps.
+
+    A large jump is only an anomaly flag, not proof of a corporate action.
+    Bhavcopy alone does not provide an authoritative corporate-action factor.
+    """
+    if close.empty or close.shape[0] < 2 or close.shape[1] == 0:
+        raise RuntimeError("NSE futures price panel is empty or too short.")
+    values = close.to_numpy(dtype=float)
+    finite = values[pd.notna(values)]
+    if finite.size == 0 or not np.isfinite(finite).all():
+        raise RuntimeError("NSE futures price panel contains no valid prices or non-finite values.")
+    if (finite <= 0).any():
+        raise RuntimeError("NSE futures price panel contains zero or negative prices.")
+    returns = close.sort_index().pct_change(fill_method=None)
+    anomalies = returns.abs() > max_abs_daily_return
+    if anomalies.any().any():
+        locations = []
+        for symbol in anomalies.columns[anomalies.any(axis=0)][:10]:
+            dates = anomalies.index[anomalies[symbol]].strftime("%Y-%m-%d").tolist()
+            locations.append(f"{symbol}:{','.join(dates[:3])}")
+        raise RuntimeError(
+            "Unverified large daily futures price move(s) detected; "
+            "possible corporate action or data anomaly. Review before scanning: "
+            + "; ".join(locations)
+        )
+
 
 def _filename(day: date) -> str:
     return f"BhavCopy_NSE_FO_0_0_0_{day:%Y%m%d}_F_0000.csv.zip"
@@ -247,10 +276,10 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
             roll_count += 1
 
     if missing_roll_gap:
-        print(
-            f"WARNING: {len(missing_roll_gap)} expiry rolls lacked a same-day two-contract gap; "
-            f"those individual rolls were left unadjusted. Examples: {', '.join(missing_roll_gap[:8])}",
-            flush=True
+        raise RuntimeError(
+            f"{len(missing_roll_gap)} expiry roll(s) lack a valid two-contract overlap; "
+            "refusing to build a potentially discontinuous signal series. Examples: "
+            + ", ".join(missing_roll_gap[:10])
         )
 
     selected = selected.sort_values(["TradeDate", "Symbol"])
@@ -265,6 +294,10 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
     )
     close = selected.pivot(index="TradeDate", columns="Symbol", values="AdjustedClose").sort_index()
     actual_close = selected.pivot(index="TradeDate", columns="Symbol", values="Close").sort_index()
+    if close.index.has_duplicates or close.columns.has_duplicates:
+        raise RuntimeError("NSE adjusted futures panel contains duplicate dates or symbols.")
+    _validate_price_panel(close)
+    _validate_price_panel(actual_close)
     traded_volume = selected.pivot(index="TradeDate", columns="Symbol", values="Volume").sort_index()
     open_interest = selected.pivot(index="TradeDate", columns="Symbol", values="OpenInterest").sort_index()
     lot_size = selected.pivot(index="TradeDate", columns="Symbol", values="LotSize").sort_index()
