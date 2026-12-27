@@ -165,6 +165,7 @@ def backtest_expiry_pairs(adjusted_prices, contract_history, candidate_pairs,
         expiries_by_symbol.setdefault(sym, set()).add(expiry)
 
     trades = []
+    daily_trade_rows = []
     audit = {
         "candidate_pairs_received": 0,
         "historical_signals_pre_screen": 0,
@@ -310,7 +311,34 @@ def backtest_expiry_pairs(adjusted_prices, contract_history, candidate_pairs,
             mfe_day, mfe_pnl, _, _ = max(daily_marks, key=lambda row: row[1])
             mae_day, mae_pnl, _, _ = min(daily_marks, key=lambda row: row[1])
 
+            trade_id = len(trades) + 1
+            previous_mark_pnl = 0.0
+            for day_number, (mark_day, mark_pnl, mark1, mark2) in enumerate(daily_marks, start=1):
+                daily_trade_rows.append({
+                    "Trade_ID": trade_id,
+                    "Ticker1": t1,
+                    "Ticker2": t2,
+                    "SignalDate": signal_date.date().isoformat(),
+                    "EntryDate": entry_date.date().isoformat(),
+                    "ContractExpiry": expiry.date().isoformat(),
+                    "TradeDate": mark_day.date().isoformat(),
+                    "Day_Number_From_Entry": day_number,
+                    "Days_From_Entry_Calendar": int((mark_day - entry_date).days),
+                    "Action1": action1,
+                    "Action2": action2,
+                    "LotSize1": lot1,
+                    "LotSize2": lot2,
+                    "FuturesClose1": mark1,
+                    "FuturesClose2": mark2,
+                    "Combined_PnL_From_Entry_INR": round(mark_pnl, 2),
+                    "Change_From_Previous_Trading_Day_INR": round(mark_pnl - previous_mark_pnl, 2),
+                    "Is_Entry_Day": bool(day_number == 1),
+                    "Is_Last_Common_Quote": bool(mark_day == exit_date),
+                })
+                previous_mark_pnl = mark_pnl
+
             trades.append({
+                "Trade_ID": trade_id,
                 "Ticker1": t1,
                 "Ticker2": t2,
                 "SignalDate": signal_date.date().isoformat(),
@@ -348,9 +376,20 @@ def backtest_expiry_pairs(adjusted_prices, contract_history, candidate_pairs,
 
     trades_df = pd.DataFrame(trades)
     trades_path = os.path.join(output_dir, "expiry_contract_pnl_trades.csv")
+    daily_path = os.path.join(output_dir, "daily_trade_pnl.csv")
     summary_path = os.path.join(output_dir, "expiry_contract_pnl_summary.csv")
     audit_path = os.path.join(output_dir, "expiry_contract_backtest_audit.csv")
+    daily_columns = [
+        "Trade_ID", "Ticker1", "Ticker2", "SignalDate", "EntryDate",
+        "ContractExpiry", "TradeDate", "Day_Number_From_Entry",
+        "Days_From_Entry_Calendar", "Action1", "Action2", "LotSize1",
+        "LotSize2", "FuturesClose1", "FuturesClose2",
+        "Combined_PnL_From_Entry_INR", "Change_From_Previous_Trading_Day_INR",
+        "Is_Entry_Day", "Is_Last_Common_Quote",
+    ]
     trades_df.to_csv(trades_path, index=False)
+    pd.DataFrame(daily_trade_rows, columns=daily_columns).to_csv(daily_path, index=False)
+    audit["daily_trade_mark_rows"] = len(daily_trade_rows)
     pd.DataFrame([audit]).to_csv(audit_path, index=False)
 
     universe_note = (
@@ -402,5 +441,5 @@ def backtest_expiry_pairs(adjusted_prices, contract_history, candidate_pairs,
     print("Expiry-only walk-forward pair backtest complete: SL OFF; target OFF; exact contracts; no rollover.", flush=True)
     print(summary.to_string(index=False), flush=True)
     print(f"Audit: {audit_path}", flush=True)
-    print(f"Saved {trades_path} and {summary_path}", flush=True)
+    print(f"Saved {trades_path}, {daily_path}, and {summary_path}", flush=True)
     return trades_df, summary
