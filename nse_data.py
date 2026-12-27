@@ -208,17 +208,24 @@ def _find_roll_gap(
     return None
 
 
-def _exclude_unsafe_roll_symbols(selected: pd.DataFrame, unsafe_symbols: set[str]) -> pd.DataFrame:
-    """Exclude symbols with unresolved futures rolls; retain all other symbols."""
-    if not unsafe_symbols:
+def _truncate_before_unsafe_roll(
+    selected: pd.DataFrame,
+    unsafe_roll_starts: dict[str, pd.Timestamp],
+) -> pd.DataFrame:
+    """Keep only the contiguous history after each symbol's latest unresolved roll.
+
+    Never guess an unverified roll gap. Start a fresh continuous segment at
+    the new contract's first selected date, discarding all earlier history.
+    """
+    if not unsafe_roll_starts:
         return selected.copy()
-    safe = selected.loc[~selected["Symbol"].isin(unsafe_symbols)].copy()
-    if safe.empty:
-        raise RuntimeError(
-            "No symbols remain after excluding futures with unsafe expiry-roll history. "
-            "Refusing to scan discontinuous data."
-        )
-    return safe
+    keep = pd.Series(True, index=selected.index)
+    for symbol, start_date in unsafe_roll_starts.items():
+        symbol_rows = selected["Symbol"].eq(symbol)
+        keep.loc[symbol_rows] = selected.loc[symbol_rows, "TradeDate"].ge(
+            pd.Timestamp(start_date)
+        ).to_numpy()
+    return selected.loc[keep].copy()
 
 
 def _filename(day: date) -> str:
@@ -454,7 +461,7 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
     # normally coexist in the NSE Bhavcopy.
     roll_count = 0
     missing_roll_gap = []
-    unsafe_roll_symbols = set()
+    unsafe_roll_starts: dict[str, pd.Timestamp] = {}
     for symbol, group in selected.groupby("Symbol", sort=False):
         row_indices = group.index.tolist()
         for pos in range(1, len(row_indices)):
@@ -473,7 +480,7 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
             )
             if roll_gap is None:
                 missing_roll_gap.append(f"{symbol}:{pd.Timestamp(current['TradeDate']).date()}")
-                unsafe_roll_symbols.add(symbol)
+                unsafe_roll_starts[symbol] = pd.Timestamp(current["TradeDate"])
                 continue
 
             gap, overlap_date = roll_gap
@@ -488,17 +495,20 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
             selected.loc[row_indices[:pos], "AdjustedClose"] += gap
             roll_count += 1
 
-    if unsafe_roll_symbols:
-        examples = ", ".join(sorted(unsafe_roll_symbols)[:30])
-        print(
-            f"Excluding {len(unsafe_roll_symbols)} symbol(s) with unsafe expiry-roll history "
-            f"from this scan: {examples}",
-            flush=True
+    if unsafe_roll_starts:
+        examples = ", ".join(
+            f"{symbol}:{start.date()}"
+            for symbol, start in sorted(unsafe_roll_starts.items())[:30]
         )
-    selected = _exclude_unsafe_roll_symbols(selected, unsafe_roll_symbols)
+        print(
+            f"Resetting {len(unsafe_roll_starts)} symbol(s) to the first verified "
+            f"continuous segment after an unresolved roll: {examples}",
+            flush=True,
+        )
+    selected = _truncate_before_unsafe_roll(selected, unsafe_roll_starts)
     if selected.empty:
         raise RuntimeError(
-            "No symbols remain after excluding futures with unsafe expiry-roll history. "
+            "No symbols remain after resetting unresolved futures-roll history. "
             "Refusing to scan discontinuous data."
         )
 
