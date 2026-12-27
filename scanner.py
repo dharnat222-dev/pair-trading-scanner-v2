@@ -15,7 +15,6 @@ from pair_engine import *
 from sector_map import get_sectors, MIN_STOCKS_PER_PAIR_SECTOR
 from nse_sector_sync import fetch_nse_dynamic_sector_map
 from nse_data import get_latest_stock_futures_universe, load_nse_futures_history
-from expiry_contract_backtest import backtest_expiry_pairs
 
 MAX_WORKERS = 3
 TELEGRAM_MAX_LENGTH = 4000
@@ -179,8 +178,8 @@ END_DATE = datetime.now(IST).strftime("%Y-%m-%d")
 
 def fetch_data_individual(tickers, start_date, end_date):
     print(f"Fetching {len(tickers)} stocks from NSE daily futures Bhavcopy...", flush=True)
-    close_df, volume_df, oi_df, lot_size_df, actual_close_df, contract_history = load_nse_futures_history(
-        tickers, lookback_days=1095, include_lot_size=True, include_actual_close=True, include_contract_history=True
+    close_df, volume_df, oi_df, lot_size_df, actual_close_df = load_nse_futures_history(
+        tickers, lookback_days=1095, include_lot_size= True, include_actual_close=True
     )
     if close_df.empty:
         raise RuntimeError("NSE returned empty futures close data.")
@@ -192,7 +191,7 @@ def fetch_data_individual(tickers, start_date, end_date):
     LAST_DATA_DATE = pd.Timestamp(close_df.index.max()).date()
     print(f"NSE data loaded: {close_df.shape[1]} stocks, {close_df.shape[0]} trading dates; latest TradeDate={LAST_DATA_DATE}.", flush=True)
     print("Data panels: adjusted close for signals; actual close + actual lot size for one-lot value; volume and OI.", flush=True)
-    return close_df, volume_df, oi_df, lot_size_df, actual_close_df, contract_history
+    return close_df, volume_df, oi_df, lot_size_df, actual_close_df
 
 
 TICKERS = get_ticker_universe()
@@ -208,213 +207,6 @@ analyzer = PairAnalyzer()
 
 
 
-
-def backtest_ratio_breakouts(series, output_dir="output", horizons=(5,  10, 20)):
-    """Event-based ratio Z-score reversion audit; reports signal statistics, not PnL."""
-    if series is None or series.empty:
-        pd.DataFrame().to_csv(os.path.join(output_dir, "ratio_breakout_events.csv"), index=False)
-        pd.DataFrame().to_csv(os.path.join(output_dir, "ratio_breakout_backtest_summary.csv"), index=False)
-        print("Ratio breakout backtest: no time-series rows available.", flush=True)
-        return pd.DataFrame(), pd.DataFrame()
-
-    events = []
-    for (t1, t2), raw in series.groupby(["Ticker1", "Ticker2"], sort=True):
-        frame = raw.sort_values("Date").reset_index(drop=True).copy()
-        frame["Date"] = pd.to_datetime(frame["Date"], errors="coerce")
-        frame = frame.dropna(subset=["Date", "Ratio_ZScore30", "Ratio_MA30", "Ratio_STD30"])
-        frame = frame[frame["Ratio_STD30"] > 0].reset_index(drop=True)
-        z = frame["Ratio_ZScore30"].astype(float)
-        # Count only the first day of each continuous +/-2SD excursion.
-        signal_mask = ((z >= 2) & (z.shift(1).fillna(0) < 2)) | ((z <= -2) & (z.shift(1).fillna(0) > -2))
-        for idx in frame.index[signal_mask]:
-            entry = frame.iloc[idx]
-            entry_z = float(entry["Ratio_ZScore30"])
-            row = {
-                "Ticker1": t1, "Ticker2": t2,
-                "SignalDate": entry["Date"].date().isoformat(),
-                "Direction": "RATIO_HIGH" if entry_z >= 2 else "RATIO_LOW",
-                "Suggested_Ratio_Convergence": f"SHORT {t1} / LONG {t2}" if entry_z >= 2 else f"LONG {t1} / SHORT {t2}",
-                "Entry_Ratio": float(entry["Ratio"]),
-                "Entry_Z": entry_z,
-                "Frozen_MA30": float(entry["Ratio_MA30"]),
-                "Frozen_STD30": float(entry["Ratio_STD30"]),
-            }
-            for horizon in horizons:
-                future_idx = idx + int(horizon)
-                if future_idx >= len(frame):
-                    row[f"Z_{horizon}D"] = np.nan
-                    row[f"Z_Improvement_{horizon}D"] = np.nan
-                    row[f"Reverted_{horizon}D"] = np.nan
-                    continue
-                future = frame.iloc[future_idx]
-                future_z = (float(future["Ratio"]) - row["Frozen_MA30"]) / row["Frozen_STD30"]
-                improvement = abs(entry_z) - abs(future_z)
-                row[f"Z_{horizon}D"] = future_z
-                row[f"Z_Improvement_{horizon}D"] = improvement
-                row[f"Reverted_{horizon}D"] = bool(improvement > 0)
-            events.append(row)
-
-    event_df = pd.DataFrame(events)
-    summary_rows = []
-    if not event_df.empty:
-        for horizon in horizons:
-            col = f"Reverted_{horizon}D"
-            valid = event_df[col].dropna()
-            improvements = event_df[f"Z_Improvement_{horizon}D"].dropna()
-            summary_rows.append({
-                "Horizon_Trading_Days": int(horizon),
-                "Signals_With_Forward_Data": int(len(valid)),
-                "Pairs_With_Signals": int(event_df.loc[event_df[col].notna(), ["Ticker1", "Ticker2"]].drop_duplicates().shape[0]),
-                "Z_Reversion_Win_Rate_Pct": round(float(valid.astype(bool).mean() * 100), 2) if len(valid) else np.nan,
-                "Average_Absolute_Z_Improvement": round(float(improvements.mean()), 4) if len(improvements) else np.nan,
-                "Median_Absolute_Z_Improvement": round(float(improvements.median()), 4) if len(improvements) else np.nan,
-            })
-    summary_df = pd.DataFrame(summary_rows)
-    event_df.to_csv(os.path.join(output_dir, "ratio_breakout_events.csv"), index=False)
-    summary_df.to_csv(os.path.join(output_dir, "ratio_breakout_backtest_summary.csv"), index=False)
-    print(f"Ratio breakout event backtest: {len(event_df)} non-overlapping breakout episodes.", flush=True)
-    if not summary_df.empty:
-        print(summary_df.to_string(index=False), flush=True)
-    print("Backtest measures frozen-band Z-score contraction only; it is NOT a net PnL or profitability test.", flush=True)
-    return event_df, summary_df
-
-
-
-
-def backtest_ratio_breakouts_pnl(adjusted_prices, actual_prices, lot_sizes, qualified_pairs,
-                                  output_dir="output", horizons=(5, 10, 20),
-                                  stop_loss=10000.0, profit_target=25000.0,
-                                  cost_rate_per_side=0.00112):
-    """One-lot-per-leg futures P&L simulation; signal close, enter next trading close."""
-    os.makedirs(output_dir, exist_ok=True)
-    prices = adjusted_prices.sort_index()
-    actual = actual_prices.reindex(index=prices.index, columns=prices.columns)
-    lots = lot_sizes.reindex(index=prices.index, columns=prices.columns)
-    all_trades, summaries = [], []
-
-    for t1, t2 in qualified_pairs:
-        if t1 not in prices.columns or t2 not in prices.columns:
-            continue
-        frame = pd.concat({
-            "p1": prices[t1], "p2": prices[t2],
-            "a1": actual[t1], "a2": actual[t2],
-            "l1": lots[t1], "l2": lots[t2],
-        }, axis=1).dropna().sort_index()
-        frame = frame[(frame[["p1", "p2", "a1", "a2", "l1", "l2"]] > 0).all(axis=1)]
-        if len(frame) < 35:
-            continue
-        ratio = frame["p1"] / frame["p2"]
-        mean = ratio.rolling(30, min_periods=30).mean()
-        std = ratio.rolling(30, min_periods=30).std(ddof=1)
-        z = (ratio - mean) / std.replace(0, np.nan)
-        prev = z.shift(1)
-        mask = ((z >= 2) & (prev < 2)) | ((z <= -2) & (prev > -2))
-        signal_positions = np.flatnonzero(mask.fillna(False).to_numpy())
-
-        for horizon in horizons:
-            rows, next_allowed = [], 0
-            for sig_pos in signal_positions:
-                entry_pos = int(sig_pos) + 1
-                if sig_pos < next_allowed or entry_pos >= len(frame):
-                    continue
-                entry = frame.iloc[entry_pos]
-                entry_z = float(z.iloc[sig_pos])
-                high = entry_z >= 2
-                s1, s2 = (-1, 1) if high else (1, -1)
-                q1, q2 = int(round(entry["l1"])), int(round(entry["l2"]))
-                if q1 <= 0 or q2 <= 0:
-                    continue
-                entry_cost = (entry["a1"] * q1 + entry["a2"] * q2) * cost_rate_per_side
-                last_pos = min(entry_pos + int(horizon), len(frame) - 1)
-                exit_pos, reason = last_pos, f"HORIZON_{horizon}D"
-                for pos in range(entry_pos, last_pos + 1):
-                    mark = frame.iloc[pos]
-                    gross = s1 * (mark["p1"] - entry["p1"]) * q1 + s2 * (mark["p2"] - entry["p2"]) * q2
-                    costs = entry_cost + (mark["a1"] * q1 + mark["a2"] * q2) * cost_rate_per_side
-                    net = gross - costs
-                    if net <= -abs(stop_loss):
-                        exit_pos, reason = pos, "STOP_LOSS"
-                        break
-                    if net >= abs(profit_target):
-                        exit_pos, reason = pos, "PROFIT_TARGET"
-                        break
-                exit_row = frame.iloc[exit_pos]
-                gross = s1 * (exit_row["p1"] - entry["p1"]) * q1 + s2 * (exit_row["p2"] - entry["p2"]) * q2
-                exit_cost = (exit_row["a1"] * q1 + exit_row["a2"] * q2) * cost_rate_per_side
-                net = gross - entry_cost - exit_cost
-                row = {
-                    "Ticker1": t1, "Ticker2": t2, "Horizon_Trading_Days": int(horizon),
-                    "SignalDate": frame.index[sig_pos].date().isoformat(),
-                    "EntryDate": frame.index[entry_pos].date().isoformat(),
-                    "ExitDate": frame.index[exit_pos].date().isoformat(),
-                    "Direction": "RATIO_HIGH" if high else "RATIO_LOW",
-                    "Entry_Z": entry_z, "LotSize1": q1, "LotSize2": q2,
-                    "Gross_PnL_INR": round(float(gross), 2),
-                    "Entry_Cost_INR": round(float(entry_cost), 2),
-                    "Exit_Cost_INR": round(float(exit_cost), 2),
-                    "Net_PnL_INR": round(float(net), 2),
-                    "Holding_Trading_Days": int(exit_pos - entry_pos + 1),
-                    "Exit_Reason": reason,
-                }
-                all_trades.append(row)
-                rows.append(row)
-                next_allowed = exit_pos + 1
-
-            if rows:
-                d = pd.DataFrame(rows)
-                p = d["Net_PnL_INR"].astype(float)
-                wins, losses = p[p > 0], p[p < 0]
-                gp, gl = float(wins.sum()), abs(float(losses.sum()))
-                cum = p.cumsum()
-                summaries.append({
-                    "Horizon_Trading_Days": int(horizon), "Trades": len(d),
-                    "Winning_Trades": int((p > 0).sum()), "Losing_Trades": int((p < 0).sum()),
-                    "Win_Rate_Pct": round(float((p > 0).mean() * 100), 2),
-                    "Gross_PnL_INR": round(float(d["Gross_PnL_INR"].sum()), 2),
-                    "Estimated_Costs_INR": round(float((d["Entry_Cost_INR"] + d["Exit_Cost_INR"]).sum()), 2),
-                    "Net_PnL_INR": round(float(p.sum()), 2),
-                    "Average_Net_PnL_INR": round(float(p.mean()), 2),
-                    "Profit_Factor": round(gp / gl, 3) if gl else np.inf,
-                    "Max_TradeSequence_Drawdown_INR": round(float((cum - cum.cummax()).min()), 2),
-                    "Average_Holding_Trading_Days": round(float(d["Holding_Trading_Days"].mean()), 2),
-                    "Stop_Loss_Trades": int((d["Exit_Reason"] == "STOP_LOSS").sum()),
-                    "Profit_Target_Trades": int((d["Exit_Reason"] == "PROFIT_TARGET").sum()),
-                })
-            else:
-                summaries.append({"Horizon_Trading_Days": int(horizon), "Trades": 0})
-
-    # Aggregate across all pairs for each holding horizon (not one summary per pair).
-    summaries = []
-    if all_trades:
-        all_df = pd.DataFrame(all_trades)
-        for horizon, d in all_df.groupby("Horizon_Trading_Days"):
-            p = d["Net_PnL_INR"].astype(float)
-            wins, losses = p[p > 0], p[p < 0]
-            gp, gl = float(wins.sum()), abs(float(losses.sum()))
-            cum = p.cumsum()
-            summaries.append({
-                "Horizon_Trading_Days": int(horizon), "Trades": int(len(d)),
-                "Winning_Trades": int((p > 0).sum()), "Losing_Trades": int((p < 0).sum()),
-                "Win_Rate_Pct": round(float((p > 0).mean() * 100), 2),
-                "Gross_PnL_INR": round(float(d["Gross_PnL_INR"].sum()), 2),
-                "Estimated_Costs_INR": round(float((d["Entry_Cost_INR"] + d["Exit_Cost_INR"]).sum()), 2),
-                "Net_PnL_INR": round(float(p.sum()), 2),
-                "Average_Net_PnL_INR": round(float(p.mean()), 2),
-                "Profit_Factor": round(gp / gl, 3) if gl else np.inf,
-                "Max_TradeSequence_Drawdown_INR": round(float((cum - cum.cummax()).min()), 2),
-                "Average_Holding_Trading_Days": round(float(d["Holding_Trading_Days"].mean()), 2),
-                "Stop_Loss_Trades": int((d["Exit_Reason"] == "STOP_LOSS").sum()),
-                "Profit_Target_Trades": int((d["Exit_Reason"] == "PROFIT_TARGET").sum()),
-            })
-    trades_df, summary_df = pd.DataFrame(all_trades), pd.DataFrame(summaries)
-    trades_df.to_csv(os.path.join(output_dir, "ratio_breakout_pnl_trades.csv"), index=False)
-    summary_df.to_csv(os.path.join(output_dir, "ratio_breakout_pnl_summary.csv"), index=False)
-    print("One-lot ratio futures P&L backtest (estimated costs; next-session-close entry):", flush=True)
-    if not summary_df.empty:
-        print(summary_df.to_string(index=False), flush=True)
-    print(f"Assumptions: one lot per leg; SL Rs {stop_loss:,.0f}; target Rs {profit_target:,.0f}; estimated cost {cost_rate_per_side*100:.3f}% per side.", flush=True)
-    print("P&L uses back-adjusted front-month prices; lot sizes fixed at entry. Simulation only.", flush=True)
-    return trades_df, summary_df
 
 def build_ratio_analysis(close_prices, qualified_pairs, output_dir="output"):
     """Export simple price-ratio bands for qualified pairs; diagnostic only, not an entry rule."""
@@ -492,7 +284,7 @@ def main():
     status = "COMPLETE"
 
     print("Fetching market data...", flush=True)
-    close_prices, volume_data, oi_data, lot_size_data, actual_close_prices, contract_history = fetch_data_individual(TICKERS, START_DATE, END_DATE)
+    close_prices, volume_data, oi_data, lot_size_data, actual_close_prices = fetch_data_individual(TICKERS, START_DATE, END_DATE)
     fetch_done = time.time()
 
     if close_prices.empty:
@@ -759,17 +551,10 @@ def main():
         df["Position_Size"] = df.apply(get_position_size, axis=1)
         df["Trade_Quality"] = df.apply(get_trade_quality, axis=1)
         df = df.sort_values(by=["Net_Score", "Abs_Z"], ascending=[False, False])
-        ratio_summary, ratio_series = build_ratio_analysis(
+        ratio_summary, _ratio_series = build_ratio_analysis(
             close_prices,
             list(zip(df["Ticker1"].astype(str), df["Ticker2"].astype(str))),
             output_dir
-        )
-        backtest_ratio_breakouts(ratio_series, output_dir)
-        backtest_expiry_pairs(
-            close_prices, contract_history,
-            list(zip(df["Ticker1"].astype(str), df["Ticker2"].astype(str))),
-            output_dir=output_dir, stop_loss=10000.0,
-            profit_target=25000.0
         )
 
         final_columns = [
