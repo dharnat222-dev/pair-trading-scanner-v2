@@ -3,7 +3,7 @@ import numpy as np
 import pandas as pd
 import statsmodels.api as sm
 
-from expiry_contract_backtest import _scanner_residual_zscore
+from expiry_contract_backtest import (\n    _scanner_residual_zscore,\n    _scanner_residual_zscore_series,\n)
 
 
 class ScannerResidualZScoreTests(unittest.TestCase):
@@ -21,6 +21,23 @@ class ScannerResidualZScoreTests(unittest.TestCase):
         reference = residuals[-31:-1]
         expected = (residuals[-1] - np.mean(reference)) / np.std(reference)
         self.assertAlmostEqual(actual, float(expected), places=10)
+
+    def test_vectorized_walk_forward_series_matches_statsmodels_each_day(self):
+        rng = np.random.default_rng(991)
+        x = np.linspace(70.0, 150.0, 110) + rng.normal(0, 0.7, 110)
+        y = 9.0 + 1.12 * x + rng.normal(0, 0.9, 110)
+        frame = pd.DataFrame({"AAA": x, "BBB": y})
+        actual = _scanner_residual_zscore_series(frame, "AAA", "BBB", 30)
+
+        for end in range(59, len(frame)):
+            history = frame.iloc[:end + 1]
+            residuals = sm.OLS(
+                history["BBB"].to_numpy(),
+                sm.add_constant(history["AAA"].to_numpy())
+            ).fit().resid
+            reference = residuals[-31:-1]
+            expected = (residuals[-1] - np.mean(reference)) / np.std(reference)
+            self.assertAlmostEqual(float(actual.iloc[end]), float(expected), places=8)
 
     def test_future_rows_do_not_change_historical_signal(self):
         rng = np.random.default_rng(77)
