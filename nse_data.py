@@ -13,6 +13,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pandas as pd
+import numpy as np
 import requests
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -54,9 +55,10 @@ def _validate_price_panel(close: pd.DataFrame, max_abs_daily_return: float = 0.2
     if close.empty or close.shape[0] < 2 or close.shape[1] == 0:
         raise RuntimeError("NSE futures price panel is empty or too short.")
     values = close.to_numpy(dtype=float)
-    if not pd.notna(values).all():
-        raise RuntimeError("NSE futures price panel contains missing/non-numeric values.")
-    if (values <= 0).any():
+    finite = values[pd.notna(values)]
+    if finite.size == 0 or not np.isfinite(finite).all():
+        raise RuntimeError("NSE futures price panel contains no valid prices or non-finite values.")
+    if (finite <= 0).any():
         raise RuntimeError("NSE futures price panel contains zero or negative prices.")
     returns = close.sort_index().pct_change(fill_method=None)
     anomalies = returns.abs() > max_abs_daily_return
