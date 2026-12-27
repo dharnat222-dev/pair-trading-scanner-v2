@@ -1,29 +1,69 @@
 """Expiry-aware pair P&L research using exact NSE stock-futures contracts.
 
-Entry signals use the adjusted continuous series. Execution P&L uses the same
-explicit Symbol + ExpiryDate contract for both legs throughout each trade.
-No rollover, stop-loss, or profit-target exit is permitted in this experiment.
+Signals reproduce PairAnalyzer's OLS residual Z-score and historical quality
+filters using data available only through each signal date. Execution P&L uses
+the same explicit Symbol + ExpiryDate contract for both legs throughout each
+trade. No rollover, stop-loss, or profit-target exit is permitted.
 
-MFE/MAE are calculated from the combined two-leg daily mark-to-market P&L:
-    MFE = maximum combined P&L observed from entry through expiry
-    MAE = minimum combined P&L observed from entry through expiry
-The final P&L is marked on the last common trading date on/before contract
-expiry. Transaction costs remain excluded, consistent with the preceding run.
+MFE/MAE use combined two-leg daily mark-to-market P&L from entry through the
+last common quote on/before expiry. Transaction costs are excluded.
 """
 from __future__ import annotations
 
 import os
-import pandas as pd
 import numpy as np
+import pandas as pd
 
 
-def backtest_expiry_pairs(adjusted_prices, contract_history, qualified_pairs,
-                          output_dir="output"):
+def _scanner_residual_zscore(history: pd.DataFrame, ticker1: str, ticker2: str,
+                             zscore_window: int = 30):
+    """Fast pre-screen matching PairAnalyzer's expanding OLS residual Z-score."""
+    pair = history[[ticker1, ticker2]].dropna()
+    if len(pair) < 60:
+        return None
+    x = pair[ticker1].to_numpy(dtype=float)
+    y = pair[ticker2].to_numpy(dtype=float)
+    if not np.isfinite(x).all() or not np.isfinite(y).all():
+        return None
+    design = np.column_stack((np.ones(len(x)), x))
+    try:
+        params, _, _, _ = np.linalg.lstsq(design, y, rcond=None)
+        spread = y - design @ params
+    except (ValueError, np.linalg.LinAlgError):
+        return None
+    rolling_window = min(zscore_window, max(20, len(spread) // 2))
+    reference = spread[-(rolling_window + 1):-1]
+    if len(reference) < 20:
+        return None
+    spread_std = float(np.std(reference))
+    if not np.isfinite(spread_std) or spread_std <= 0:
+        return 0.0
+    zscore = float((spread[-1] - np.mean(reference)) / spread_std)
+    return zscore if np.isfinite(zscore) else None
+
+
+def backtest_expiry_pairs(adjusted_prices, contract_history, candidate_pairs,
+                          output_dir="output", volume_data=None, oi_data=None,
+                          max_one_lot_value_difference=150000.0):
+    """Walk-forward signal validation + exact-contract expiry P&L.
+
+    Candidate pairs are re-tested with PairAnalyzer on each historical signal
+    date. The candidate list itself is still drawn from the scanner's current
+    active-symbol/sector discovery universe; see summary limitation field.
+    """
+    from pair_engine import PairAnalyzer, ZSCORE_ENTRY
+
     os.makedirs(output_dir, exist_ok=True)
     required = {"TradeDate", "ExpiryDate", "Symbol", "Close", "LotSize"}
     missing = required - set(contract_history.columns)
     if missing:
         raise ValueError(f"Raw contract history missing columns: {sorted(missing)}")
+    if adjusted_prices is None or adjusted_prices.empty:
+        raise ValueError("Adjusted price history is empty.")
+
+    prices = adjusted_prices.sort_index()
+    prices.index = pd.to_datetime(prices.index).normalize()
+    analyzer = PairAnalyzer()
 
     raw = contract_history.copy()
     raw["TradeDate"] = pd.to_datetime(raw["TradeDate"], errors="coerce").dt.normalize()
@@ -36,75 +76,127 @@ def backtest_expiry_pairs(adjusted_prices, contract_history, qualified_pairs,
     raw = raw.drop_duplicates(["TradeDate", "Symbol", "ExpiryDate"], keep="last")
 
     by_key = {
-        (sym, exp): group.set_index("TradeDate").sort_index()
-        for (sym, exp), group in raw.groupby(["Symbol", "ExpiryDate"])
+        (sym, expiry): group.set_index("TradeDate").sort_index()
+        for (sym, expiry), group in raw.groupby(["Symbol", "ExpiryDate"])
     }
     expiries_by_symbol = {}
     for sym, expiry in by_key:
         expiries_by_symbol.setdefault(sym, set()).add(expiry)
 
     trades = []
+    audit = {
+        "candidate_pairs_received": 0,
+        "historical_signals_pre_screen": 0,
+        "historical_signals_passed_pair_analyzer": 0,
+        "rejected_pair_analyzer": 0,
+        "rejected_entry_contract_or_lot_value": 0,
+        "rejected_lot_size_changed_during_contract": 0,
+        "trades_completed": 0,
+    }
 
-    for t1, t2 in qualified_pairs:
-        t1, t2 = str(t1).upper(), str(t2).upper()
-        if t1 not in adjusted_prices.columns or t2 not in adjusted_prices.columns:
+    normalized_pairs = sorted({
+        tuple(sorted((str(a).upper().strip(), str(b).upper().strip())))
+        for a, b in candidate_pairs
+        if str(a).upper().strip() != str(b).upper().strip()
+    })
+    audit["candidate_pairs_received"] = len(normalized_pairs)
+
+    for t1, t2 in normalized_pairs:
+        if t1 not in prices.columns or t2 not in prices.columns:
             continue
-
-        frame = adjusted_prices[[t1, t2]].dropna().sort_index()
-        if len(frame) < 31:
-            continue
-
-        ratio = frame[t1] / frame[t2]
-        rolling_mean = ratio.rolling(30, min_periods=30).mean()
-        rolling_std = ratio.rolling(30, min_periods=30).std(ddof=1).replace(0, np.nan)
-        z = (ratio - rolling_mean) / rolling_std
-        prev_z = z.shift(1)
-        crossed = (((z >= 2) & (prev_z < 2)) | ((z <= -2) & (prev_z > -2))).fillna(False)
-        signal_indices = np.flatnonzero(crossed.to_numpy())
-
         last_exit = None
-        for signal_i in signal_indices:
-            signal_date = pd.Timestamp(frame.index[signal_i]).normalize()
+
+        # Use the complete date index, but only information available through i.
+        for signal_i in range(59, len(prices) - 1):
+            signal_date = pd.Timestamp(prices.index[signal_i]).normalize()
             if last_exit is not None and signal_date <= last_exit:
                 continue
-            if signal_i + 1 >= len(frame):
+            # A signal must have both legs' price on its own date.
+            if pd.isna(prices.iloc[signal_i][t1]) or pd.isna(prices.iloc[signal_i][t2]):
                 continue
 
-            entry_date = pd.Timestamp(frame.index[signal_i + 1]).normalize()
+            history = prices.iloc[:signal_i + 1]
+            precheck_z = _scanner_residual_zscore(history, t1, t2, analyzer.zscore_window)
+            if precheck_z is None or abs(precheck_z) < ZSCORE_ENTRY:
+                continue
+            audit["historical_signals_pre_screen"] += 1
+
+            # Re-run the actual scanner's complete filters on this historical
+            # date; analyze_pair truncates every input at signal_i (no future data).
+            result, stage = analyzer.analyze_pair(
+                t1, t2, prices, volume_data,
+                date_idx=signal_i, oi_data=oi_data
+            )
+            if result is None or result.get("Entry_Status") != "✅ ENTRY":
+                audit["rejected_pair_analyzer"] += 1
+                continue
+            zscore = float(result["Z_Score"])
+            if not np.isfinite(zscore) or abs(zscore) < ZSCORE_ENTRY:
+                audit["rejected_pair_analyzer"] += 1
+                continue
+            audit["historical_signals_passed_pair_analyzer"] += 1
+
+            entry_date = pd.Timestamp(prices.index[signal_i + 1]).normalize()
             expiries1 = expiries_by_symbol.get(t1, set())
             expiries2 = expiries_by_symbol.get(t2, set())
             common_expiries = sorted(
                 expiry for expiry in (expiries1 & expiries2)
                 if expiry >= entry_date
+                and (t1, expiry) in by_key
+                and (t2, expiry) in by_key
                 and entry_date in by_key[(t1, expiry)].index
                 and entry_date in by_key[(t2, expiry)].index
             )
             if not common_expiries:
+                audit["rejected_entry_contract_or_lot_value"] += 1
                 continue
 
             expiry = common_expiries[0]
             g1, g2 = by_key[(t1, expiry)], by_key[(t2, expiry)]
             e1, e2 = g1.loc[entry_date], g2.loc[entry_date]
-            lot1 = int(round(float(e1["LotSize"])))
-            lot2 = int(round(float(e2["LotSize"])))
-            entry_price1 = float(e1["Close"])
-            entry_price2 = float(e2["Close"])
-            if lot1 <= 0 or lot2 <= 0 or entry_price1 <= 0 or entry_price2 <= 0:
+            lot1_raw, lot2_raw = float(e1["LotSize"]), float(e2["LotSize"])
+            lot1, lot2 = int(round(lot1_raw)), int(round(lot2_raw))
+            entry_price1, entry_price2 = float(e1["Close"]), float(e2["Close"])
+            if (
+                lot1 <= 0 or lot2 <= 0
+                or not np.isclose(lot1_raw, lot1) or not np.isclose(lot2_raw, lot2)
+                or entry_price1 <= 0 or entry_price2 <= 0
+            ):
+                audit["rejected_entry_contract_or_lot_value"] += 1
                 continue
 
-            ratio_high = float(z.iloc[signal_i]) >= 2
-            # High ratio: short leg 1, long leg 2. Low ratio: long leg 1, short leg 2.
-            sign1, sign2 = (-1, 1) if ratio_high else (1, -1)
+            # Apply the scanner's one-lot value-difference rule on the actual
+            # historical entry date, using the exact selected expiry contracts.
+            one_lot_value1 = entry_price1 * lot1
+            one_lot_value2 = entry_price2 * lot2
+            if abs(one_lot_value1 - one_lot_value2) > float(max_one_lot_value_difference):
+                audit["rejected_entry_contract_or_lot_value"] += 1
+                continue
+
+            action1, action2 = result["Action1"], result["Action2"]
+            if (action1, action2) == ("SELL", "BUY"):
+                sign1, sign2 = -1, 1
+                direction = "SELL_T1_BUY_T2"
+            elif (action1, action2) == ("BUY", "SELL"):
+                sign1, sign2 = 1, -1
+                direction = "BUY_T1_SELL_T2"
+            else:
+                audit["rejected_pair_analyzer"] += 1
+                continue
 
             common_dates = sorted(set(g1.index).intersection(g2.index))
             marks = [day for day in common_dates if entry_date <= day <= expiry]
-            if not marks:
-                continue
-
             daily_marks = []
+            lot_size_changed = False
             for day in marks:
-                mark1 = float(g1.at[day, "Close"])
-                mark2 = float(g2.at[day, "Close"])
+                row1, row2 = g1.loc[day], g2.loc[day]
+                day_lot1, day_lot2 = float(row1["LotSize"]), float(row2["LotSize"])
+                # Fail closed if exchange contract lot size changes during the
+                # same expiry series; silently using stale quantity is unsafe.
+                if not np.isclose(day_lot1, lot1) or not np.isclose(day_lot2, lot2):
+                    lot_size_changed = True
+                    break
+                mark1, mark2 = float(row1["Close"]), float(row2["Close"])
                 if not np.isfinite(mark1) or not np.isfinite(mark2) or mark1 <= 0 or mark2 <= 0:
                     continue
                 combined_pnl = (
@@ -113,11 +205,14 @@ def backtest_expiry_pairs(adjusted_prices, contract_history, qualified_pairs,
                 )
                 daily_marks.append((day, float(combined_pnl), mark1, mark2))
 
+            if lot_size_changed:
+                audit["rejected_lot_size_changed_during_contract"] += 1
+                continue
             if not daily_marks:
+                audit["rejected_entry_contract_or_lot_value"] += 1
                 continue
 
-            # No discretionary exit: close on the last available paired quote
-            # for these exact contracts on/before their listed expiry.
+            # Last paired quote at or before expiry is the only exit.
             exit_date, final_pnl, exit_price1, exit_price2 = daily_marks[-1]
             mfe_day, mfe_pnl, _, _ = max(daily_marks, key=lambda row: row[1])
             mae_day, mae_pnl, _, _ = min(daily_marks, key=lambda row: row[1])
@@ -129,17 +224,22 @@ def backtest_expiry_pairs(adjusted_prices, contract_history, qualified_pairs,
                 "EntryDate": entry_date.date().isoformat(),
                 "ExitDate": exit_date.date().isoformat(),
                 "ContractExpiry": expiry.date().isoformat(),
-                "Direction": "RATIO_HIGH" if ratio_high else "RATIO_LOW",
-                "Entry_Z": float(z.iloc[signal_i]),
+                "Direction": direction,
+                "Entry_Z": round(zscore, 6),
+                "Action1": action1,
+                "Action2": action2,
                 "LotSize1": lot1,
                 "LotSize2": lot2,
+                "OneLotValue1_INR": round(one_lot_value1, 2),
+                "OneLotValue2_INR": round(one_lot_value2, 2),
+                "OneLotValueDifference_INR": round(abs(one_lot_value1 - one_lot_value2), 2),
                 "EntryPrice1": entry_price1,
                 "EntryPrice2": entry_price2,
                 "ExitPrice1": exit_price1,
                 "ExitPrice2": exit_price2,
                 "MFE_Max_Profit_INR": round(mfe_pnl, 2),
                 "MFE_Date": mfe_day.date().isoformat(),
-                "MAE_Max_Loss_INR": round(mae_pnl, 2),
+                "MAE_Worst_Combined_PnL_INR": round(mae_pnl, 2),
                 "MAE_Date": mae_day.date().isoformat(),
                 "Final_Expiry_PnL_INR": round(final_pnl, 2),
                 "Gross_PnL_INR": round(final_pnl, 2),
@@ -147,16 +247,25 @@ def backtest_expiry_pairs(adjusted_prices, contract_history, qualified_pairs,
                 "Exit_Cost_INR": 0.0,
                 "Net_PnL_INR": round(final_pnl, 2),
                 "Holding_Trading_Days": len(daily_marks),
-                "Exit_Reason": "EXPIRY",
+                "Exit_Reason": "EXPIRY_LAST_COMMON_QUOTE",
                 "Rollover": "NO",
             })
+            audit["trades_completed"] += 1
             last_exit = exit_date
 
     trades_df = pd.DataFrame(trades)
     trades_path = os.path.join(output_dir, "expiry_contract_pnl_trades.csv")
     summary_path = os.path.join(output_dir, "expiry_contract_pnl_summary.csv")
+    audit_path = os.path.join(output_dir, "expiry_contract_backtest_audit.csv")
     trades_df.to_csv(trades_path, index=False)
+    pd.DataFrame([audit]).to_csv(audit_path, index=False)
 
+    universe_note = (
+        "LIMITATION: historical signals and PairAnalyzer filters are walk-forward, "
+        "but candidate pair discovery still starts from the current scan's active "
+        "F&O symbols and current sector/correlation candidate set. This is not a "
+        "fully survivorship-bias-free historical universe test."
+    )
     if trades_df.empty:
         summary = pd.DataFrame([{
             "Trades": 0,
@@ -164,6 +273,8 @@ def backtest_expiry_pairs(adjusted_prices, contract_history, qualified_pairs,
             "Exit_Rule": "Last common quote on/before exact contract expiry",
             "Stop_Loss": "OFF",
             "Profit_Target": "OFF",
+            "Costs_Included": "NO",
+            "Historical_Universe_Limitation": universe_note,
         }])
     else:
         pnl = trades_df["Final_Expiry_PnL_INR"].astype(float)
@@ -181,9 +292,9 @@ def backtest_expiry_pairs(adjusted_prices, contract_history, qualified_pairs,
             "Median_Expiry_PnL_INR": round(float(pnl.median()), 2),
             "Profit_Factor": round(gross_profit / gross_loss, 3) if gross_loss else np.inf,
             "Average_MFE_INR": round(float(trades_df["MFE_Max_Profit_INR"].mean()), 2),
-            "Average_MAE_INR": round(float(trades_df["MAE_Max_Loss_INR"].mean()), 2),
+            "Average_MAE_INR": round(float(trades_df["MAE_Worst_Combined_PnL_INR"].mean()), 2),
             "Largest_MFE_INR": round(float(trades_df["MFE_Max_Profit_INR"].max()), 2),
-            "Worst_MAE_INR": round(float(trades_df["MAE_Max_Loss_INR"].min()), 2),
+            "Worst_MAE_INR": round(float(trades_df["MAE_Worst_Combined_PnL_INR"].min()), 2),
             "Average_Holding_Trading_Days": round(float(trades_df["Holding_Trading_Days"].mean()), 2),
             "Stop_Loss_Trades": 0,
             "Profit_Target_Trades": 0,
@@ -191,10 +302,12 @@ def backtest_expiry_pairs(adjusted_prices, contract_history, qualified_pairs,
             "Exit_Rule": "Last common quote on/before exact contract expiry",
             "Rollover": "NO",
             "Costs_Included": "NO (excluded consistently)",
+            "Historical_Universe_Limitation": universe_note,
         }])
-
     summary.to_csv(summary_path, index=False)
-    print("Expiry-only pair P&L backtest complete: SL OFF; target OFF; exact contracts; no rollover.", flush=True)
+
+    print("Expiry-only walk-forward pair backtest complete: SL OFF; target OFF; exact contracts; no rollover.", flush=True)
     print(summary.to_string(index=False), flush=True)
+    print(f"Audit: {audit_path}", flush=True)
     print(f"Saved {trades_path} and {summary_path}", flush=True)
     return trades_df, summary
