@@ -190,7 +190,7 @@ def _find_roll_gap(
         & (contracts["TradeDate"] <= prior_date)
         & (contracts["TradeDate"] >= lower_bound)
     ]
-    for overlap_date, rows in history.groupby("TradeDate", sort=True):
+    for overlap_date, rows in history.sort_values("TradeDate", ascending=False).groupby("TradeDate", sort=False):
         old_rows = rows.loc[rows["ExpiryDate"] == old_expiry]
         new_rows = rows.loc[rows["ExpiryDate"] == new_expiry]
         if old_rows.empty or new_rows.empty:
