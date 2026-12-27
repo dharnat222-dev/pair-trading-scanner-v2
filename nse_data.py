@@ -76,6 +76,18 @@ def _expected_nse_fo_sessions(start_day: date, end_day: date) -> list[date]:
     return sessions
 
 
+def _validate_bhavcopy_trade_date(frame: pd.DataFrame, requested_day: date) -> None:
+    """Reject an archive whose embedded trade date differs from its filename date."""
+    if "TradDt" not in frame.columns:
+        raise RuntimeError(f"NSE Bhavcopy schema changed on {requested_day}; missing TradDt")
+    file_trade_dates = pd.to_datetime(frame["TradDt"], errors="coerce").dropna().dt.date.unique()
+    if len(file_trade_dates) != 1 or file_trade_dates[0] != requested_day:
+        raise RuntimeError(
+            f"NSE Bhavcopy date mismatch for requested {requested_day}: "
+            f"file contains {list(file_trade_dates[:3])}"
+        )
+
+
 def _validate_bhavcopy_session_coverage(
     start_day: date, end_day: date, available_days: set[date]
 ) -> None:
@@ -278,12 +290,7 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
                 absent = required - set(frame.columns)
                 if absent:
                     raise RuntimeError(f"NSE Bhavcopy schema changed on {day}; missing {sorted(absent)}")
-                file_trade_dates = pd.to_datetime(frame["TradDt"], errors="coerce").dropna().dt.date.unique()
-                if len(file_trade_dates) != 1 or file_trade_dates[0] != day:
-                    raise RuntimeError(
-                        f"NSE Bhavcopy date mismatch for requested {day}: "
-                        f"file contains {list(file_trade_dates[:3])}"
-                    )
+                _validate_bhavcopy_trade_date(frame, day)
                 types = frame["FinInstrmTp"].astype(str).str.strip().str.upper()
                 frame = frame[(types == "STF") &
                               frame["TckrSymb"].astype(str).str.strip().str.upper().isin(wanted)].copy()
