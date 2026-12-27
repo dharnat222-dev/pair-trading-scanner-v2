@@ -3,7 +3,10 @@ import numpy as np
 import pandas as pd
 import statsmodels.api as sm
 
-from expiry_contract_backtest import (\n    _scanner_residual_zscore,\n    _scanner_residual_zscore_series,\n)
+from expiry_contract_backtest import (
+    _scanner_residual_zscore,
+    _scanner_residual_zscore_series,
+)
 
 
 class ScannerResidualZScoreTests(unittest.TestCase):
