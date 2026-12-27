@@ -542,7 +542,10 @@ class PairAnalyzer:
             # Spread is Y - (alpha + beta * X). A positive Z-score
             # means Y is rich versus X: BUY X (Ticker1), SELL Y (Ticker2).
             # A negative Z-score means Y is cheap versus X: SELL X, BUY Y.
-            if z_score >= self.zscore_entry:
+            if np.isclose(z_score, 0.0, atol=1e-12):
+                action1, action2 = "NO TRADE", "NO TRADE"
+                entry_status = "⛔ NO TRADE"
+            elif z_score >= self.zscore_entry:
                 action1, action2 = "BUY", "SELL"
             elif z_score <= -self.zscore_entry:
                 action1, action2 = "SELL", "BUY"
