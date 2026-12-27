@@ -418,7 +418,7 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
         selected = selected.loc[~selected["Symbol"].isin(anomaly_symbols)].copy()
     if selected.empty:
         raise RuntimeError("No symbols remain after per-symbol price anomaly checks.")
-    close = selected.pivot(index="TradeDate", columns="Symbol", values="AdjustedClose").sort_index()
+    close = selected.pivot(index="TradeDate", columns="Symbol", values="AdjustedClose").sort_index().reindex(expected_session_index)
     actual_close = selected.pivot(index="TradeDate", columns="Symbol", values="Close").sort_index().reindex(expected_session_index)
     traded_volume = selected.pivot(index="TradeDate", columns="Symbol", values="Volume").sort_index().reindex(expected_session_index)
     open_interest = selected.pivot(index="TradeDate", columns="Symbol", values="OpenInterest").sort_index().reindex(expected_session_index)
