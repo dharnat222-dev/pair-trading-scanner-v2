@@ -202,6 +202,54 @@ END_DATE = datetime.now(IST).strftime("%Y-%m-%d")
 analyzer = PairAnalyzer()
 
 
+
+def build_ratio_analysis(close_prices, qualified_pairs, output_dir="output"):
+    """Export simple price-ratio bands for qualified pairs; diagnostic only, not an entry rule."""
+    summary_rows, series_frames = [], []
+    prices = close_prices.sort_index()
+    for t1, t2 in qualified_pairs:
+        if t1 not in prices.columns or t2 not in prices.columns:
+            continue
+        pair = pd.concat([prices[t1].rename("Price1"), prices[t2].rename("Price2")], axis=1).dropna()
+        pair = pair[(pair["Price1"] > 0) & (pair["Price2"] > 0)].copy()
+        if len(pair) < 35:
+            continue
+        pair["Ratio"] = pair["Price1"] / pair["Price2"]
+        pair["Ratio_MA30"] = pair["Ratio"].rolling(30, min_periods=30).mean()
+        pair["Ratio_STD30"] = pair["Ratio"].rolling(30, min_periods=30).std(ddof=1)
+        pair["Ratio_ZScore30"] = (pair["Ratio"] - pair["Ratio_MA30"]) / pair["Ratio_STD30"].replace(0, np.nan)
+        pair["Ratio_Upper2SD"] = pair["Ratio_MA30"] + 2 * pair["Ratio_STD30"]
+        pair["Ratio_Lower2SD"] = pair["Ratio_MA30"] - 2 * pair["Ratio_STD30"]
+        pair["Ticker1"], pair["Ticker2"] = t1, t2
+        pair["Ratio_Breakout"] = np.select(
+            [pair["Ratio_ZScore30"] >= 2, pair["Ratio_ZScore30"] <= -2],
+            ["RATIO_HIGH_ABOVE_+2SD", "RATIO_LOW_BELOW_-2SD"],
+            default="NO_2SD_BREAKOUT"
+        )
+        valid = pair.dropna(subset=["Ratio_ZScore30"])
+        if valid.empty:
+            continue
+        latest = valid.iloc[-1]
+        summary_rows.append({
+            "Ticker1": t1, "Ticker2": t2, "Date": str(pd.Timestamp(latest.name).date()),
+            "Price1": float(latest["Price1"]), "Price2": float(latest["Price2"]),
+            "Ratio": float(latest["Ratio"]), "Ratio_MA30": float(latest["Ratio_MA30"]),
+            "Ratio_Upper2SD": float(latest["Ratio_Upper2SD"]),
+            "Ratio_Lower2SD": float(latest["Ratio_Lower2SD"]),
+            "Ratio_ZScore30": float(latest["Ratio_ZScore30"]),
+            "Ratio_Breakout": str(latest["Ratio_Breakout"]), "Observations": int(len(pair))
+        })
+        series_frames.append(pair.tail(120).rename_axis("Date").reset_index())
+    summary = pd.DataFrame(summary_rows)
+    series = pd.concat(series_frames, ignore_index=True) if series_frames else pd.DataFrame()
+    summary.to_csv(os.path.join(output_dir, "ratio_analysis_summary.csv"), index=False)
+    series.to_csv(os.path.join(output_dir, "ratio_analysis_timeseries.csv"), index=False)
+    breakout_count = int(summary["Ratio_Breakout"].ne("NO_2SD_BREAKOUT").sum()) if not summary.empty else 0
+    print(f"Ratio analysis exported: {len(summary)} pairs; current +/-2SD breakouts: {breakout_count}", flush=True)
+    print("NOTE: Simple price ratio is diagnostic only, not a validated trade signal.", flush=True)
+    return summary, series
+
+
 def main():
     print("=" * 80, flush=True)
     print("PROFESSIONAL PAIR TRADING SCANNER V23 - MULTI-SECTOR", flush=True)
@@ -498,6 +546,11 @@ def main():
         df["Position_Size"] = df.apply(get_position_size, axis=1)
         df["Trade_Quality"] = df.apply(get_trade_quality, axis=1)
         df = df.sort_values(by=["Net_Score", "Abs_Z"], ascending=[False, False])
+        build_ratio_analysis(
+            close_prices,
+            list(zip(df["Ticker1"].astype(str), df["Ticker2"].astype(str))),
+            output_dir
+        )
 
         final_columns = [
             "Ticker1", "Action1", "Ticker2", "Action2", "Net_Score", "Z_Score",
@@ -533,7 +586,7 @@ def main():
 
         with zipfile.ZipFile("pair_signals.zip", "w", zipfile.ZIP_DEFLATED) as archive:
             for filename in os.listdir(output_dir):
-                if filename.endswith(".xlsx"):
+                if filename.endswith((".xlsx", ".csv")):
                     archive.write(os.path.join(output_dir, filename), filename)
         print("Excel and ZIP reports created.", flush=True)
     else:
