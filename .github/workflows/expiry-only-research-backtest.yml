@@ -1,0 +1,56 @@
+name: Expiry-Only 3Y Research Backtest
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: expiry-only-research-backtest
+  cancel-in-progress: false
+
+jobs:
+  expiry-only-backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Checkout research branch
+        uses: actions/checkout@v4
+        with:
+          ref: research/no-sl-target-mfe-mae
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run scanner with expiry-only research enabled and Telegram disabled
+        env:
+          TELEGRAM_ENABLED: 'false'
+          TELEGRAM_BOT_TOKEN: ''
+          TELEGRAM_CHAT_ID: ''
+          PYTHONUNBUFFERED: '1'
+        run: |
+          python -u scanner.py
+
+      - name: Upload expiry-only research outputs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: expiry-only-3y-research-results
+          path: |
+            output/expiry_contract_pnl_trades.csv
+            output/expiry_contract_pnl_summary.csv
+            output/expiry_contract_backtest_audit.csv
+            output/filter_audit.csv
+            output/pair_level_diagnostics.csv
+            output/*.log
+          if-no-files-found: warn
+          retention-days: 30
