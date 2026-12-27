@@ -316,12 +316,25 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
                     frame["OpenInterest"] = pd.to_numeric(frame["OpnIntrst"], errors="coerce")
                     frame["LotSize"] = pd.to_numeric(frame["NewBrdLotQty"], errors="coerce")
                     frame["Symbol"] = frame["TckrSymb"].astype(str).str.strip().str.upper()
+                    # Preserve exact source fields for audit of anomaly exclusions.
+                    raw_columns = {
+                        "Raw_TradDt": "TradDt",
+                        "Raw_TckrSymb": "TckrSymb",
+                        "Raw_FinInstrmTp": "FinInstrmTp",
+                        "Raw_XpryDt": "XpryDt",
+                        "Raw_ClsPric": "ClsPric",
+                        "Raw_TtlTradgVol": "TtlTradgVol",
+                        "Raw_OpnIntrst": "OpnIntrst",
+                        "Raw_NewBrdLotQty": "NewBrdLotQty",
+                    }
+                    for output_column, source_column in raw_columns.items():
+                        frame[output_column] = frame[source_column]
                     frame = frame.dropna(subset=["TradeDate", "ExpiryDate", "Close", "OpenInterest", "LotSize"])
                     frame = frame[(frame["LotSize"] > 0) & (frame["ExpiryDate"].dt.date >= day)]
                     if not frame.empty:
                         contract_frames.append(
                             frame[["TradeDate", "ExpiryDate", "Symbol", "Close", "Volume",
-                                   "OpenInterest", "LotSize"]].copy()
+                                   "OpenInterest", "LotSize", *raw_columns.keys()]].copy()
                         )
             if attempted % 20 == 0:
                 print(f"NSE history progress: {attempted} weekdays checked; {downloaded} files loaded; {missing} unavailable", flush=True)
@@ -423,6 +436,22 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
     close = close.reindex(expected_session_index)
     anomaly_symbols = _find_price_anomaly_symbols(close)
     if anomaly_symbols:
+        audit_columns = [
+            "TradeDate", "Symbol", "ExpiryDate", "Close", "Volume",
+            "OpenInterest", "LotSize", "Raw_TradDt", "Raw_TckrSymb",
+            "Raw_FinInstrmTp", "Raw_XpryDt", "Raw_ClsPric",
+            "Raw_TtlTradgVol", "Raw_OpnIntrst", "Raw_NewBrdLotQty",
+        ]
+        anomaly_raw_rows = contracts.loc[
+            contracts["Symbol"].isin(anomaly_symbols), audit_columns
+        ].sort_values(["Symbol", "TradeDate", "ExpiryDate"])
+        Path("output").mkdir(parents=True, exist_ok=True)
+        anomaly_raw_rows.to_csv("output/anomaly_raw_bhavcopy_rows.csv", index=False)
+        print(
+            f"Saved {len(anomaly_raw_rows)} original NSE Bhavcopy contract rows "
+            "for anomaly-excluded symbols: output/anomaly_raw_bhavcopy_rows.csv",
+            flush=True,
+        )
         examples = ", ".join(sorted(anomaly_symbols)[:30])
         print(
             f"Excluding {len(anomaly_symbols)} symbol(s) with invalid prices or unverified >25% daily moves "
