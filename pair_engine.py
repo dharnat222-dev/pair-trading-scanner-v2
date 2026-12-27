@@ -40,7 +40,7 @@ BETA_MAX = 1.5
 ADF_THRESHOLD = 0.10
 VOLATILITY_THRESHOLD = 0.08
 
-MIN_NET_SCORE = 50  # Provisional; validate out-of-sample before live use.
+MIN_NET_SCORE = 3  # Preserve existing behavior; no unvalidated threshold change.
 
 ZSCORE_ENTRY = 2.0
 ZSCORE_WINDOW = 30
