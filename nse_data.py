@@ -184,7 +184,7 @@ def _exclude_unsafe_roll_symbols(selected: pd.DataFrame, unsafe_symbols: set[str
 
 def _filename(day: date) -> str:
     if day < UDIFF_START:
-        return f"fo{day:%d%b%Y}bhav.csv.zip"
+        return f"fo{day:%d}{day.strftime('%b').upper()}{day:%Y}bhav.csv.zip"
     return f"BhavCopy_NSE_FO_0_0_0_{day:%Y%m%d}_F_0000.csv.zip"
 
 
