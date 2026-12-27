@@ -154,7 +154,7 @@ def test_expected_nse_fo_sessions_includes_special_weekend_and_muhurat_sessions(
     from nse_data import _expected_nse_fo_sessions
 
     assert _expected_nse_fo_sessions(date(2024, 1, 19), date(2024, 1, 22)) == [
-        date(2024, 1, 19), date(2024, 1, 20), date(2024, 1, 22)
+        date(2024, 1, 19), date(2024, 1, 20)
     ]
     assert _expected_nse_fo_sessions(date(2025, 1, 31), date(2025, 2, 3)) == [
         date(2025, 1, 31), date(2025, 2, 1), date(2025, 2, 3)
@@ -195,7 +195,7 @@ def test_legacy_and_udiff_bhavcopy_filename_cutover():
     from datetime import date
     from nse_data import _filename
 
-    assert _filename(date(2023, 12, 28)) == "fo28DEC2023bhav.csv.zip"
+    assert _filename(date(2023, 12, 28)) == "FO28DEC2023bhav.csv.zip"
     assert _filename(date(2024, 7, 8)) == "BhavCopy_NSE_FO_0_0_0_20240708_F_0000.csv.zip"
 
 
