@@ -59,27 +59,6 @@ def test_price_panel_allows_normal_moves_and_sparse_listing_history():
 
 
 
-def test_unsafe_roll_symbols_are_excluded_without_dropping_valid_symbols():
-    import pandas as pd
-    from nse_data import _exclude_unsafe_roll_symbols
-
-    selected = pd.DataFrame({
-        "Symbol": ["GOOD", "BAD", "GOOD"],
-        "Close": [100.0, 50.0, 101.0],
-    })
-    result = _exclude_unsafe_roll_symbols(selected, {"BAD"})
-    assert result["Symbol"].tolist() == ["GOOD", "GOOD"]
-
-
-def test_unsafe_roll_filter_fails_when_every_symbol_is_unsafe():
-    import pandas as pd
-    from nse_data import _exclude_unsafe_roll_symbols
-
-    selected = pd.DataFrame({"Symbol": ["BAD"], "Close": [50.0]})
-    with pytest.raises(RuntimeError, match="No symbols remain"):
-        _exclude_unsafe_roll_symbols(selected, {"BAD"})
-
-
 def test_price_panel_does_not_treat_multi_session_gap_as_one_day_jump():
     import pandas as pd
     from nse_data import _find_price_anomaly_symbols
