@@ -16,7 +16,7 @@ def _run_analyzer(monkeypatch, z_direction):
     if z_direction > 0:
         final = target + 3.0 * float(target_window.std())
     elif z_direction < 0:
-        final = target - 3.0 * float(reference.std())
+        final = target - 3.0 * float(target_window.std())
     else:
         final = target
     residual = np.concatenate([reference, [final]])
