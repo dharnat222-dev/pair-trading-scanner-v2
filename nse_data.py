@@ -242,6 +242,7 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
     # normally coexist in the NSE Bhavcopy.
     roll_count = 0
     missing_roll_gap = []
+    unsafe_roll_symbols = set()
     for symbol, group in selected.groupby("Symbol", sort=False):
         row_indices = group.index.tolist()
         for pos in range(1, len(row_indices)):
@@ -275,11 +276,18 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
             selected.loc[row_indices[:pos], "AdjustedClose"] += gap
             roll_count += 1
 
-    if missing_roll_gap:
+    if unsafe_roll_symbols:
+        examples = ", ".join(sorted(unsafe_roll_symbols)[:30])
+        print(
+            f"Excluding {len(unsafe_roll_symbols)} symbol(s) with unsafe expiry-roll history "
+            f"from this scan: {examples}",
+            flush=True
+        )
+        selected = selected[~selected["Symbol"].isin(unsafe_roll_symbols)].copy()
+    if selected.empty:
         raise RuntimeError(
-            f"{len(missing_roll_gap)} expiry roll(s) lack a valid two-contract overlap; "
-            "refusing to build a potentially discontinuous signal series. Examples: "
-            + ", ".join(missing_roll_gap[:10])
+            "No symbols remain after excluding futures with unsafe expiry-roll history. "
+            "Refusing to scan discontinuous data."
         )
 
     selected = selected.sort_values(["TradeDate", "Symbol"])
