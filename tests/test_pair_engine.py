@@ -123,8 +123,7 @@ def test_mean_reversion_metric_is_explicitly_a_score():
     assert pair_engine.get_mean_reversion_probability(row) == pytest.approx(score)
 
 
-def test_pair_with_missing_session_is_not_compressed_into_daily_series(monkeypatch):
-    result, reason = _run_analyzer(monkeypatch, 1)
+def test_pair_with_missing_session_is_not_compressed_into_daily_series():
     # Insert a missing common session late enough that no 60-session
     # uninterrupted sample remains after it.
     n = 80
