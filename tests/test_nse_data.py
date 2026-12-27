@@ -147,3 +147,23 @@ def test_bhavcopy_embedded_trade_date_mismatch_fails_closed():
     frame = pd.DataFrame({"TradDt": ["2026-12-23"]})
     with pytest.raises(RuntimeError, match="date mismatch"):
         _validate_bhavcopy_trade_date(frame, date(2026, 12, 24))
+
+
+def test_expected_nse_fo_sessions_includes_special_weekend_and_muhurat_sessions():
+    from datetime import date
+    from nse_data import _expected_nse_fo_sessions
+
+    assert _expected_nse_fo_sessions(date(2024, 1, 19), date(2024, 1, 22)) == [
+        date(2024, 1, 19), date(2024, 1, 20), date(2024, 1, 22)
+    ]
+    assert _expected_nse_fo_sessions(date(2025, 1, 31), date(2025, 2, 3)) == [
+        date(2025, 1, 31), date(2025, 2, 1), date(2025, 2, 3)
+    ]
+
+
+def test_muhurat_session_is_not_treated_as_a_missing_holiday():
+    from datetime import date
+    from nse_data import _validate_bhavcopy_session_coverage
+
+    available = {date(2024, 11, 1)}
+    _validate_bhavcopy_session_coverage(date(2024, 11, 1), date(2024, 11, 1), available)
