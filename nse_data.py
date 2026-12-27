@@ -115,6 +115,8 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
     wanted = {str(t).replace(".NS", "").strip().upper() for t in tickers}
     if not wanted:
         empty = pd.DataFrame()
+        if include_lot_size and include_actual_close and include_contract_history:
+            return empty, empty, empty, empty, empty, pd.DataFrame()
         if include_lot_size and include_actual_close:
             return empty, empty, empty, empty, empty
         if include_lot_size:
