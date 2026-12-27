@@ -265,3 +265,44 @@ def test_roll_gap_never_uses_future_overlap_or_unverified_prices():
         max_lookback_days=7,
     )
     assert result is None
+
+ 
+def test_truncate_before_unsafe_roll_keeps_only_contiguous_post_roll_segment():
+    import pandas as pd
+    from nse_data import _truncate_before_unsafe_roll
+
+    selected = pd.DataFrame({
+        "Symbol": ["ABC", "ABC", "ABC", "XYZ", "XYZ"],
+        "TradeDate": pd.to_datetime([
+            "2026-12-21", "2026-12-22", "2026-12-23",
+            "2026-12-21", "2026-12-22",
+        ]),
+        "AdjustedClose": [100.0, 101.0, 102.0, 50.0, 51.0],
+    })
+    result = _truncate_before_unsafe_roll(
+        selected, {"ABC": pd.Timestamp("2026-12-22")}
+    )
+    assert result.loc[result["Symbol"] == "ABC", "TradeDate"].tolist() == [
+        pd.Timestamp("2026-12-22"), pd.Timestamp("2026-12-23")
+    ]
+    assert result.loc[result["Symbol"] == "XYZ", "TradeDate"].tolist() == [
+        pd.Timestamp("2026-12-21"), pd.Timestamp("2026-12-22")
+    ]
+
+
+def test_truncate_before_unsafe_roll_uses_latest_unresolved_roll():
+    import pandas as pd
+    from nse_data import _truncate_before_unsafe_roll
+
+    selected = pd.DataFrame({
+        "Symbol": ["ABC"] * 4,
+        "TradeDate": pd.to_datetime([
+            "2026-12-18", "2026-12-19", "2026-12-22", "2026-12-23"
+        ]),
+    })
+    result = _truncate_before_unsafe_roll(
+        selected, {"ABC": pd.Timestamp("2026-12-22")}
+    )
+    assert result["TradeDate"].tolist() == [
+        pd.Timestamp("2026-12-22"), pd.Timestamp("2026-12-23")
+    ]
