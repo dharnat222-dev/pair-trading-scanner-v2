@@ -765,7 +765,7 @@ def main():
             close_prices, contract_history,
             list(zip(df["Ticker1"].astype(str), df["Ticker2"].astype(str))),
             output_dir=output_dir, stop_loss=10000.0,
-            profit_target=25000.0, cost_rate_per_side=0.00112
+            profit_target=25000.0
         )
 
         final_columns = [
