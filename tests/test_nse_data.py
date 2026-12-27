@@ -195,7 +195,7 @@ def test_legacy_and_udiff_bhavcopy_filename_cutover():
     from datetime import date
     from nse_data import _filename
 
-    assert _filename(date(2023, 12, 28)) == "FO28DEC2023bhav.csv.zip"
+    assert _filename(date(2023, 12, 28)) == "fo28DEC2023bhav.csv.zip"
     assert _filename(date(2024, 7, 8)) == "BhavCopy_NSE_FO_0_0_0_20240708_F_0000.csv.zip"
 
 
