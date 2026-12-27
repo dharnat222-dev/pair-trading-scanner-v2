@@ -546,7 +546,7 @@ def main():
     os.makedirs(output_dir, exist_ok=True)
 
     if not df.empty:
-        df["MeanReversion_Prob"] = df.apply(get_mean_reversion_probability, axis=1)
+        df["MeanReversion_Score"] = df.apply(get_mean_reversion_score, axis=1)
         df["MeanReversion_Rating"] = df.apply(get_mean_reversion_rating, axis=1)
         df["Position_Size"] = df.apply(get_position_size, axis=1)
         df["Trade_Quality"] = df.apply(get_trade_quality, axis=1)
@@ -560,7 +560,7 @@ def main():
         final_columns = [
             "Ticker1", "Action1", "Ticker2", "Action2", "Net_Score", "Z_Score",
             "Abs_Z", "Entry_Status", "Trade_Quality", "MeanReversion_Rating",
-            "MeanReversion_Prob", "Hurst_Score", "CADF_Score", "Hurst",
+            "MeanReversion_Score", "Hurst_Score", "CADF_Score", "Hurst",
             "CADF_Confidence", "Correlation", "Rolling_Correlation",
             "Cointegration_PValue", "ADF_Statistic", "ADF_PValue", "Beta",
             "Alpha", "Half_Life", "Position_Size", "Volatility", "Spread",
