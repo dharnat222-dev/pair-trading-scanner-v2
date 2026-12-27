@@ -27,6 +27,24 @@ HEADERS = {
     "Referer": "https://www.nseindia.com/",
 }
 
+
+
+def _validate_history_freshness(latest_trade_date, today=None, max_age_days: int = 10) -> int:
+    """Raise when the newest futures observation exceeds the age limit."""
+    latest = pd.Timestamp(latest_trade_date).date()
+    reference_day = today or datetime.now(IST).date()
+    age_days = (reference_day - latest).days
+    if age_days < 0:
+        raise RuntimeError(
+            f"NSE futures history has a future TradeDate: {latest}."
+        )
+    if age_days > max_age_days:
+        raise RuntimeError(
+            f"NSE futures history is stale: latest TradeDate {latest} "
+            f"is {age_days} calendar days old (maximum {max_age_days})."
+        )
+    return age_days
+
 def _filename(day: date) -> str:
     return f"BhavCopy_NSE_FO_0_0_0_{day:%Y%m%d}_F_0000.csv.zip"
 
@@ -236,6 +254,15 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
         )
 
     selected = selected.sort_values(["TradeDate", "Symbol"])
+    latest_trade_date = pd.Timestamp(selected["TradeDate"].max()).date()
+    data_age_days = _validate_history_freshness(latest_trade_date)
+    # Ten calendar days allow longer exchange holiday closures while still
+    # rejecting stale cached histories. This is a safety bound, not proof
+    # that every intervening trading session is present.
+    print(
+        f"NSE futures history freshness: latest TradeDate {latest_trade_date} "
+        f"({data_age_days} calendar days old).", flush=True
+    )
     close = selected.pivot(index="TradeDate", columns="Symbol", values="AdjustedClose").sort_index()
     actual_close = selected.pivot(index="TradeDate", columns="Symbol", values="Close").sort_index()
     traded_volume = selected.pivot(index="TradeDate", columns="Symbol", values="Volume").sort_index()
