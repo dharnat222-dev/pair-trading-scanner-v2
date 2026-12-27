@@ -89,3 +89,41 @@ def test_price_panel_does_not_treat_multi_session_gap_as_one_day_jump():
         index=pd.date_range("2026-01-01", periods=3),
     )
     assert _find_price_anomaly_symbols(panel) == set()
+
+
+
+def test_expected_nse_fo_sessions_excludes_weekends_and_official_holidays():
+    from datetime import date
+    from nse_data import _expected_nse_fo_sessions
+
+    sessions = _expected_nse_fo_sessions(date(2024, 1, 25), date(2024, 1, 29))
+    assert sessions == [date(2024, 1, 25), date(2024, 1, 29)]
+
+
+def test_expected_nse_fo_sessions_fails_for_unconfigured_year():
+    from datetime import date
+    from nse_data import _expected_nse_fo_sessions
+
+    with pytest.raises(RuntimeError, match="calendar is not configured"):
+        _expected_nse_fo_sessions(date(2027, 1, 1), date(2027, 1, 4))
+
+
+def test_bhavcopy_coverage_fails_when_expected_session_is_missing():
+    from datetime import date
+    from nse_data import _validate_bhavcopy_session_coverage
+
+    available = {date(2024, 1, 25)}
+    with pytest.raises(RuntimeError, match="Missing NSE F&O Bhavcopy"):
+        _validate_bhavcopy_session_coverage(
+            date(2024, 1, 25), date(2024, 1, 29), available
+        )
+
+
+def test_bhavcopy_coverage_accepts_official_holiday_without_archive():
+    from datetime import date
+    from nse_data import _validate_bhavcopy_session_coverage
+
+    available = {date(2024, 1, 25), date(2024, 1, 29)}
+    _validate_bhavcopy_session_coverage(
+        date(2024, 1, 25), date(2024, 1, 29), available
+    )
