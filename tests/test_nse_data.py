@@ -285,3 +285,28 @@ def test_truncate_before_unsafe_roll_uses_latest_unresolved_roll():
     assert result["TradeDate"].tolist() == [
         pd.Timestamp("2026-12-22"), pd.Timestamp("2026-12-23")
     ]
+
+def test_nse_end_date_uses_previous_day_before_bhavcopy_cutoff():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from nse_data import _latest_completed_nse_trade_date
+
+    ist = ZoneInfo("Asia/Kolkata")
+    assert _latest_completed_nse_trade_date(
+        datetime(2026, 12, 28, 0, 5, tzinfo=ist)
+    ) == date(2026, 12, 27)
+    assert _latest_completed_nse_trade_date(
+        datetime(2026, 12, 28, 15, 30, tzinfo=ist)
+    ) == date(2026, 12, 27)
+
+
+def test_nse_end_date_uses_today_after_bhavcopy_cutoff():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from nse_data import _latest_completed_nse_trade_date
+
+    ist = ZoneInfo("Asia/Kolkata")
+    assert _latest_completed_nse_trade_date(
+        datetime(2026, 12, 28, 18, 30, tzinfo=ist)
+    ) == date(2026, 12, 28)
+

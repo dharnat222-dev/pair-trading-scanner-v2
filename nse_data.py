@@ -17,6 +17,23 @@ import numpy as np
 import requests
 
 IST = ZoneInfo("Asia/Kolkata")
+
+
+def _latest_completed_nse_trade_date(now: datetime | None = None) -> date:
+    """Use today's Bhavcopy only after its expected evening publication window.
+
+    Manual runs before 18:30 IST (including overnight UTC-triggered runs)
+    must end at the prior calendar date, so the loader never demands a
+    Bhavcopy for a trading session that has not happened yet.
+    """
+    current = now or datetime.now(IST)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=IST)
+    else:
+        current = current.astimezone(IST)
+    if current.hour * 60 + current.minute < 18 * 60 + 30:
+        return current.date() - timedelta(days=1)
+    return current.date()
 BASE = "https://nsearchives.nseindia.com/content/fo"
 LEGACY_BASES = (
     "https://archives.nseindia.com/content/historical/DERIVATIVES",
@@ -323,7 +340,7 @@ def get_latest_stock_futures_universe(lookback_calendar_days: int = 7) -> list[s
     session.headers.update(HEADERS)
     landing = session.get(REPORTS, timeout=(10, 30))
     landing.raise_for_status()
-    today = datetime.now(IST).date()
+    today = _latest_completed_nse_trade_date()
     for offset in range(lookback_calendar_days):
         day = today - timedelta(days=offset)
         if day.weekday() >= 5:
