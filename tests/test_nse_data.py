@@ -167,3 +167,62 @@ def test_muhurat_session_is_not_treated_as_a_missing_holiday():
 
     available = {date(2024, 11, 1)}
     _validate_bhavcopy_session_coverage(date(2024, 11, 1), date(2024, 11, 1), available)
+
+
+
+def test_legacy_bhavcopy_is_normalized_without_inventing_lot_size():
+    import pandas as pd
+    from datetime import date
+    from nse_data import _normalize_legacy_bhavcopy
+
+    raw = pd.DataFrame({
+        "INSTRUMENT": ["FUTSTK"],
+        "SYMBOL": ["ABC"],
+        "EXPIRY_DT": ["25-JAN-2024"],
+        "CLOSE": [123.45],
+        "CONTRACTS": [100],
+        "OPEN_INT": [5000],
+        "TIMESTAMP": ["28-DEC-2023"],
+    })
+    result = _normalize_legacy_bhavcopy(raw, date(2023, 12, 28))
+    assert result.loc[0, "FinInstrmTp"] == "STF"
+    assert result.loc[0, "TckrSymb"] == "ABC"
+    assert result.loc[0, "ClsPric"] == 123.45
+    assert result.loc[0, "NewBrdLotQty"] != result.loc[0, "NewBrdLotQty"]
+
+
+def test_legacy_and_udiff_bhavcopy_filename_cutover():
+    from datetime import date
+    from nse_data import _filename
+
+    assert _filename(date(2023, 12, 28)) == "fo28DEC2023bhav.csv.zip"
+    assert _filename(date(2024, 7, 8)) == "BhavCopy_NSE_FO_0_0_0_20240708_F_0000.csv.zip"
+
+
+def test_verified_2024_election_and_special_holidays_are_not_expected_sessions():
+    from datetime import date
+    from nse_data import _expected_nse_fo_sessions
+
+    sessions = _expected_nse_fo_sessions(date(2024, 1, 19), date(2024, 1, 23))
+    assert date(2024, 1, 22) not in sessions
+    sessions = _expected_nse_fo_sessions(date(2024, 5, 17), date(2024, 5, 21))
+    assert date(2024, 5, 20) not in sessions
+    sessions = _expected_nse_fo_sessions(date(2024, 11, 19), date(2024, 11, 21))
+    assert date(2024, 11, 20) not in sessions
+
+
+def test_verified_2026_municipal_election_holiday_is_not_expected_session():
+    from datetime import date
+    from nse_data import _expected_nse_fo_sessions
+
+    sessions = _expected_nse_fo_sessions(date(2026, 1, 14), date(2026, 1, 16))
+    assert date(2026, 1, 15) not in sessions
+
+
+def test_december_2023_dates_remain_expected_trading_sessions():
+    from datetime import date
+    from nse_data import _expected_nse_fo_sessions
+
+    sessions = _expected_nse_fo_sessions(date(2023, 12, 27), date(2024, 1, 2))
+    assert date(2023, 12, 28) in sessions
+    assert date(2023, 12, 29) in sessions
