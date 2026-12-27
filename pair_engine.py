@@ -40,7 +40,7 @@ BETA_MAX = 1.5
 ADF_THRESHOLD = 0.10
 VOLATILITY_THRESHOLD = 0.08
 
-MIN_NET_SCORE = 3
+MIN_NET_SCORE = 50  # Provisional; validate out-of-sample before live use.
 
 ZSCORE_ENTRY = 2.0
 ZSCORE_WINDOW = 30
@@ -148,7 +148,7 @@ def calculate_hurst(spread, max_lag=20):
             1
         )
 
-        hurst = poly[0] * 2.0
+        hurst = poly[0]
 
         return max(
             0,
@@ -352,8 +352,8 @@ class PairAnalyzer:
             try:
 
                 coint_t, p_value, _ = coint(
-                    s1_clean,
-                    s2_clean
+                    s2_clean,
+                    s1_clean
                 )
 
                 if (
@@ -549,10 +549,8 @@ class PairAnalyzer:
                 action1, action2 = "BUY", "SELL"
             elif z_score <= -self.zscore_entry:
                 action1, action2 = "SELL", "BUY"
-            elif z_score > 0:
-                action1, action2 = "BUY", "SELL"
             else:
-                action1, action2 = "SELL", "BUY"
+                action1, action2 = "WAIT", "WAIT"
 
             # ==============================================
             # 15. NET SCORE
@@ -579,7 +577,7 @@ class PairAnalyzer:
 
             hurst_score = max(
                 0,
-                (1 - hurst * 2)
+                (1 - hurst)
             ) * 100
 
             # ==============================================
@@ -796,7 +794,7 @@ class PairAnalyzer:
 # HELPER FUNCTIONS
 # ==========================================================
 
-def get_mean_reversion_probability(row):
+def get_mean_reversion_score(row):
 
     cadf = row.get(
         "CADF_Confidence",
@@ -808,33 +806,34 @@ def get_mean_reversion_probability(row):
         0.5
     )
 
-    prob = (
+    score = (
         cadf * 0.6
         + (1 - abs(z_percentile - 0.5) * 2) * 0.4
     )
 
-    return max(
-        0,
-        min(100, prob * 100)
-    )
+    return max(0, min(100, score * 100))
+
+
+# Backward-compatible alias; this heuristic is not a calibrated probability.
+get_mean_reversion_probability = get_mean_reversion_score
 
 
 def get_mean_reversion_rating(row):
 
-    prob = row.get(
-        "MeanReversion_Prob",
-        0
+    score = row.get(
+        "MeanReversion_Score",
+        row.get("MeanReversion_Prob", 0)
     )
 
-    if prob >= 80:
+    if score >= 80:
 
         return "EXCELLENT"
 
-    elif prob >= 60:
+    elif score >= 60:
 
         return "GOOD"
 
-    elif prob >= 40:
+    elif score >= 40:
 
         return "AVERAGE"
 
