@@ -18,6 +18,11 @@ import requests
 
 IST = ZoneInfo("Asia/Kolkata")
 BASE = "https://nsearchives.nseindia.com/content/fo"
+LEGACY_BASES = (
+    "https://archives.nseindia.com/content/historical/DERIVATIVES",
+    "https://nsearchives.nseindia.com/content/historical/DERIVATIVES",
+)
+UDIFF_START = date(2024, 7, 8)
 REPORTS = "https://www.nseindia.com/all-reports-derivatives"
 CACHE_DIR = Path("cache/nse_bhavcopy")
 MIN_HISTORY_ROWS = 60
@@ -45,10 +50,10 @@ NSE_FO_HOLIDAYS = {
         "2023-11-14", "2023-11-27", "2023-12-25",
     },
     2024: {
-        "2024-01-26", "2024-03-08", "2024-03-25", "2024-03-29",
-        "2024-04-11", "2024-04-17", "2024-05-01", "2024-06-17",
+        "2024-01-22", "2024-01-26", "2024-03-08", "2024-03-25", "2024-03-29",
+        "2024-04-11", "2024-04-17", "2024-05-01", "2024-05-20", "2024-06-17",
         "2024-07-17", "2024-08-15", "2024-10-02", "2024-11-01",
-        "2024-11-15", "2024-12-25",
+        "2024-11-15", "2024-11-20", "2024-12-25",
     },
     2025: {
         "2025-02-26", "2025-03-14", "2025-03-31", "2025-04-10",
@@ -57,7 +62,7 @@ NSE_FO_HOLIDAYS = {
         "2025-11-05", "2025-12-25",
     },
     2026: {
-        "2026-01-26", "2026-03-03", "2026-03-26", "2026-03-31",
+        "2026-01-15", "2026-01-26", "2026-03-03", "2026-03-26", "2026-03-31",
         "2026-04-03", "2026-04-14", "2026-05-01", "2026-05-28",
         "2026-06-26", "2026-09-14", "2026-10-02", "2026-10-20",
         "2026-11-10", "2026-11-24", "2026-12-25",
@@ -178,7 +183,34 @@ def _exclude_unsafe_roll_symbols(selected: pd.DataFrame, unsafe_symbols: set[str
 
 
 def _filename(day: date) -> str:
+    if day < UDIFF_START:
+        return f"fo{day:%d%b%Y}".upper() + "bhav.csv.zip"
     return f"BhavCopy_NSE_FO_0_0_0_{day:%Y%m%d}_F_0000.csv.zip"
+
+
+def _normalize_legacy_bhavcopy(frame: pd.DataFrame, requested_day: date) -> pd.DataFrame:
+    """Map pre-UDiFF FO bhavcopy columns to the common internal schema.
+
+    Legacy bhavcopy does not contain NewBrdLotQty. Lot size therefore remains
+    missing for those historical rows; current one-lot notional uses only the
+    latest dated observation and is never backfilled with today's lot size.
+    """
+    required = {"INSTRUMENT", "SYMBOL", "EXPIRY_DT", "CLOSE", "CONTRACTS", "OPEN_INT", "TIMESTAMP"}
+    absent = required - set(frame.columns)
+    if absent:
+        raise RuntimeError(f"Legacy NSE FO Bhavcopy schema changed; missing {sorted(absent)}")
+    out = frame.copy()
+    out["TradDt"] = out["TIMESTAMP"]
+    out["FinInstrmTp"] = out["INSTRUMENT"].astype(str).str.strip().str.upper().replace({"FUTSTK": "STF"})
+    out["TckrSymb"] = out["SYMBOL"]
+    out["XpryDt"] = out["EXPIRY_DT"]
+    out["ClsPric"] = out["CLOSE"]
+    out["TtlTradgVol"] = out["CONTRACTS"]
+    out["OpnIntrst"] = out["OPEN_INT"]
+    out["NewBrdLotQty"] = np.nan
+    out["_SourceFormat"] = "LEGACY"
+    return out
+
 
 def _download_day(session: requests.Session, day: date) -> pd.DataFrame | None:
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
@@ -186,27 +218,39 @@ def _download_day(session: requests.Session, day: date) -> pd.DataFrame | None:
     if cached.exists() and cached.stat().st_size > 1000:
         payload = cached.read_bytes()
     else:
-        url = f"{BASE}/{_filename(day)}"
-        for attempt in range(3):
-            try:
-                response = session.get(url, timeout=(10, 45))
-                if response.status_code == 404:
-                    return None  # weekend, exchange holiday, or file not published
-                if response.status_code == 429 or response.status_code >= 500:
-                    if attempt < 2:
-                        time.sleep(2 ** (attempt + 1))
-                        continue
-                response.raise_for_status()
-                payload = response.content
-                if not payload.startswith(b"PK"):
-                    raise ValueError(f"NSE returned a non-ZIP response for {day}")
-                cached.write_bytes(payload)
-                break
-            except requests.RequestException:
-                if attempt == 2:
-                    raise
-                time.sleep(2 ** (attempt + 1))
+        if day < UDIFF_START:
+            month = day.strftime("%b").upper()
+            filename = _filename(day)
+            urls = [f"{base}/{day:%Y}/{month}/{filename}" for base in LEGACY_BASES]
         else:
+            urls = [f"{BASE}/{_filename(day)}"]
+        payload = None
+        for url in urls:
+            for attempt in range(3):
+                try:
+                    response = session.get(url, timeout=(10, 45))
+                    if response.status_code == 404:
+                        break
+                    if response.status_code == 429 or response.status_code >= 500:
+                        if attempt < 2:
+                            time.sleep(2 ** (attempt + 1))
+                            continue
+                    response.raise_for_status()
+                    candidate = response.content
+                    if not candidate.startswith(b"PK"):
+                        raise ValueError(f"NSE returned a non-ZIP response for {day}")
+                    payload = candidate
+                    cached.write_bytes(payload)
+                    break
+                except requests.RequestException:
+                    if attempt == 2:
+                        if url == urls[-1]:
+                            raise
+                        break
+                    time.sleep(2 ** (attempt + 1))
+            if payload is not None:
+                break
+        if payload is None:
             return None
 
     if not payload.startswith(b"PK"):
@@ -216,7 +260,12 @@ def _download_day(session: requests.Session, day: date) -> pd.DataFrame | None:
         if not csv_files:
             raise ValueError(f"No CSV found inside NSE archive for {day}")
         with archive.open(csv_files[0]) as source:
-            return pd.read_csv(source, low_memory=False)
+            frame = pd.read_csv(source, low_memory=False)
+    if day < UDIFF_START:
+        frame = _normalize_legacy_bhavcopy(frame, day)
+    else:
+        frame["_SourceFormat"] = "UDIFF"
+    return frame
 
 def get_latest_stock_futures_universe(lookback_calendar_days: int = 7) -> list[str]:
     """Get the active Stock-Futures universe from a fresh NSE Bhavcopy only.
@@ -329,8 +378,11 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
                     }
                     for output_column, source_column in raw_columns.items():
                         frame[output_column] = frame[source_column]
-                    frame = frame.dropna(subset=["TradeDate", "ExpiryDate", "Close", "OpenInterest", "LotSize"])
-                    frame = frame[(frame["LotSize"] > 0) & (frame["ExpiryDate"].dt.date >= day)]
+                    frame = frame.dropna(subset=["TradeDate", "ExpiryDate", "Close", "OpenInterest"])
+                    # Legacy bhavcopy has no lot-size field; preserve its price/OI history
+                    # without inventing a historical lot size. Current notional uses the
+                    # latest UDiFF observation where NewBrdLotQty is available.
+                    frame = frame[(frame["LotSize"].isna() | (frame["LotSize"] > 0)) & (frame["ExpiryDate"].dt.date >= day)]
                     if not frame.empty:
                         contract_frames.append(
                             frame[["TradeDate", "ExpiryDate", "Symbol", "Close", "Volume",
