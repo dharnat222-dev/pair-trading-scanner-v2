@@ -78,3 +78,14 @@ def test_unsafe_roll_filter_fails_when_every_symbol_is_unsafe():
     selected = pd.DataFrame({"Symbol": ["BAD"], "Close": [50.0]})
     with pytest.raises(RuntimeError, match="No symbols remain"):
         _exclude_unsafe_roll_symbols(selected, {"BAD"})
+
+
+def test_price_panel_does_not_treat_multi_session_gap_as_one_day_jump():
+    import pandas as pd
+    from nse_data import _find_price_anomaly_symbols
+
+    panel = pd.DataFrame(
+        {"GAPPED": [100.0, None, 140.0], "NORMAL": [100.0, 101.0, 102.0]},
+        index=pd.date_range("2026-01-01", periods=3),
+    )
+    assert _find_price_anomaly_symbols(panel) == set()
