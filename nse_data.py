@@ -100,7 +100,7 @@ def get_latest_stock_futures_universe(lookback_calendar_days: int = 7) -> list[s
     raise RuntimeError("Could not find a recent NSE Stock Futures Bhavcopy in the lookback window.")
 
 
-def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, include_lot_size: bool = False, include_actual_close: bool = False):
+def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, include_lot_size: bool = False, include_actual_close: bool = False, include_contract_history: bool = False):
     """Return back-adjusted front-month close, volume and OI panels.
 
     The selected contract is the nearest unexpired STF contract for each symbol
@@ -264,6 +264,8 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
     print(f"NSE front-month series back-adjusted: {roll_count} expiry rolls; data shape {close.shape}", flush=True)
     if close.shape[0] < MIN_HISTORY_ROWS or close.shape[1] < 2:
         raise RuntimeError(f"Insufficient NSE futures history: {close.shape}; need at least {MIN_HISTORY_ROWS} dates and 2 symbols.")
+    if include_lot_size and include_actual_close and include_contract_history:
+        return close, traded_volume, open_interest, lot_size, actual_close, contracts.copy()
     if include_lot_size and include_actual_close:
         return close, traded_volume, open_interest, lot_size, actual_close
     if include_lot_size:
