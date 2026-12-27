@@ -22,3 +22,33 @@ def test_future_trade_date_is_rejected():
     today = date(2026, 12, 27)
     with pytest.raises(RuntimeError, match="future TradeDate"):
         _validate_history_freshness(today + timedelta(days=1), today=today)
+
+
+
+def test_price_panel_rejects_non_positive_prices():
+    import pandas as pd
+    from nse_data import _validate_price_panel
+
+    panel = pd.DataFrame({"ABC": [100.0, 0.0]}, index=pd.date_range("2026-01-01", periods=2))
+    with pytest.raises(RuntimeError, match="zero or negative"):
+        _validate_price_panel(panel)
+
+
+def test_price_panel_rejects_unverified_large_daily_jump():
+    import pandas as pd
+    from nse_data import _validate_price_panel
+
+    panel = pd.DataFrame({"ABC": [100.0, 140.0]}, index=pd.date_range("2026-01-01", periods=2))
+    with pytest.raises(RuntimeError, match="possible corporate action or data anomaly"):
+        _validate_price_panel(panel)
+
+
+def test_price_panel_allows_normal_moves_and_sparse_listing_history():
+    import pandas as pd
+    from nse_data import _validate_price_panel
+
+    panel = pd.DataFrame(
+        {"ABC": [100.0, 101.0, 102.0], "NEW": [None, 50.0, 50.5]},
+        index=pd.date_range("2026-01-01", periods=3),
+    )
+    _validate_price_panel(panel)
