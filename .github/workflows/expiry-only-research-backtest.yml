@@ -2,6 +2,11 @@ name: Expiry-Only 3Y Research Backtest
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - research/no-sl-target-mfe-mae
+    paths:
+      - '.github/workflows/expiry-only-research-backtest.yml'
 
 permissions:
   contents: read
