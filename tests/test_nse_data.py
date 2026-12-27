@@ -127,3 +127,23 @@ def test_bhavcopy_coverage_accepts_official_holiday_without_archive():
     _validate_bhavcopy_session_coverage(
         date(2024, 1, 25), date(2024, 1, 29), available
     )
+
+
+
+def test_bhavcopy_embedded_trade_date_must_match_requested_date():
+    import pandas as pd
+    from datetime import date
+    from nse_data import _validate_bhavcopy_trade_date
+
+    frame = pd.DataFrame({"TradDt": ["2026-12-24", "2026-12-24"]})
+    _validate_bhavcopy_trade_date(frame, date(2026, 12, 24))
+
+
+def test_bhavcopy_embedded_trade_date_mismatch_fails_closed():
+    import pandas as pd
+    from datetime import date
+    from nse_data import _validate_bhavcopy_trade_date
+
+    frame = pd.DataFrame({"TradDt": ["2026-12-23"]})
+    with pytest.raises(RuntimeError, match="date mismatch"):
+        _validate_bhavcopy_trade_date(frame, date(2026, 12, 24))
