@@ -399,6 +399,14 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
     close = selected.pivot(index="TradeDate", columns="Symbol", values="AdjustedClose").sort_index()
     if close.index.has_duplicates or close.columns.has_duplicates:
         raise RuntimeError("NSE adjusted futures panel contains duplicate dates or symbols.")
+    # Reinsert every expected exchange session. Otherwise a day with no rows
+    # for the selected universe disappears from the index and later statistics
+    # can mistake a multi-session gap for one daily observation.
+    expected_session_index = pd.DatetimeIndex(
+        pd.to_datetime(_expected_nse_fo_sessions(first_day, today)),
+        name="TradeDate",
+    )
+    close = close.reindex(expected_session_index)
     anomaly_symbols = _find_price_anomaly_symbols(close)
     if anomaly_symbols:
         examples = ", ".join(sorted(anomaly_symbols)[:30])
@@ -411,10 +419,10 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
     if selected.empty:
         raise RuntimeError("No symbols remain after per-symbol price anomaly checks.")
     close = selected.pivot(index="TradeDate", columns="Symbol", values="AdjustedClose").sort_index()
-    actual_close = selected.pivot(index="TradeDate", columns="Symbol", values="Close").sort_index()
-    traded_volume = selected.pivot(index="TradeDate", columns="Symbol", values="Volume").sort_index()
-    open_interest = selected.pivot(index="TradeDate", columns="Symbol", values="OpenInterest").sort_index()
-    lot_size = selected.pivot(index="TradeDate", columns="Symbol", values="LotSize").sort_index()
+    actual_close = selected.pivot(index="TradeDate", columns="Symbol", values="Close").sort_index().reindex(expected_session_index)
+    traded_volume = selected.pivot(index="TradeDate", columns="Symbol", values="Volume").sort_index().reindex(expected_session_index)
+    open_interest = selected.pivot(index="TradeDate", columns="Symbol", values="OpenInterest").sort_index().reindex(expected_session_index)
+    lot_size = selected.pivot(index="TradeDate", columns="Symbol", values="LotSize").sort_index().reindex(expected_session_index)
 
     before_history_filter = list(close.columns)
     close = close.dropna(axis=1, thresh=MIN_HISTORY_ROWS)
