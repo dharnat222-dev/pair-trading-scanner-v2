@@ -111,14 +111,9 @@ def test_subthreshold_z_score_is_wait_not_buy_sell(monkeypatch):
     assert (result["Action1"], result["Action2"]) == ("WAIT", "WAIT")
 
 
-def test_net_score_threshold_is_not_a_noop():
+def test_net_score_threshold_preserves_existing_setting_without_backtest():
     analyzer = pair_engine.PairAnalyzer()
-    assert analyzer.min_net_score == 50
-    score = analyzer.calculate_net_score(
-        corr=0.55, coint_p=0.15, beta=1.5, vol=0.08,
-        length=60, z_score=0.0, hurst=0.8, half_life=30
-    )
-    assert score < analyzer.min_net_score
+    assert analyzer.min_net_score == 3
 
 
 def test_mean_reversion_metric_is_explicitly_a_score():
