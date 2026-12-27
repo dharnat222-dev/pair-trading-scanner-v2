@@ -236,6 +236,20 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
         )
 
     selected = selected.sort_values(["TradeDate", "Symbol"])
+    latest_trade_date = pd.Timestamp(selected["TradeDate"].max()).date()
+    today_ist = datetime.now(IST).date()
+    data_age_days = (today_ist - latest_trade_date).days
+    # Fail closed on stale history; weekends/holidays are naturally covered by
+    # the seven-calendar-day allowance, while an old cached file cannot pass.
+    if data_age_days > 7:
+        raise RuntimeError(
+            f"NSE futures history is stale: latest TradeDate {latest_trade_date} "
+            f"is {data_age_days} calendar days old (maximum 7)."
+        )
+    print(
+        f"NSE futures history freshness: latest TradeDate {latest_trade_date} "
+        f"({data_age_days} calendar days old).", flush=True
+    )
     close = selected.pivot(index="TradeDate", columns="Symbol", values="AdjustedClose").sort_index()
     actual_close = selected.pivot(index="TradeDate", columns="Symbol", values="Close").sort_index()
     traded_volume = selected.pivot(index="TradeDate", columns="Symbol", values="Volume").sort_index()
