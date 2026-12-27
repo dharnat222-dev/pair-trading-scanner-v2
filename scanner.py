@@ -178,7 +178,7 @@ END_DATE = datetime.now(IST).strftime("%Y-%m-%d")
 def fetch_data_individual(tickers, start_date, end_date):
     print(f"Fetching {len(tickers)} stocks from NSE daily futures Bhavcopy...", flush=True)
     close_df, volume_df, oi_df, lot_size_df, actual_close_df, contract_history = load_nse_futures_history(
-        tickers, lookback_days=365, include_lot_size=True, include_actual_close=True, include_contract_history=True
+        tickers, lookback_days=1095, include_lot_size=True, include_actual_close=True, include_contract_history=True
     )
     if close_df.empty:
         raise RuntimeError("NSE returned empty futures close data.")
