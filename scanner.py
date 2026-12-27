@@ -378,6 +378,29 @@ def backtest_ratio_breakouts_pnl(adjusted_prices, actual_prices, lot_sizes, qual
             else:
                 summaries.append({"Horizon_Trading_Days": int(horizon), "Trades": 0})
 
+    # Aggregate across all pairs for each holding horizon (not one summary per pair).
+    summaries = []
+    if all_trades:
+        all_df = pd.DataFrame(all_trades)
+        for horizon, d in all_df.groupby("Horizon_Trading_Days"):
+            p = d["Net_PnL_INR"].astype(float)
+            wins, losses = p[p > 0], p[p < 0]
+            gp, gl = float(wins.sum()), abs(float(losses.sum()))
+            cum = p.cumsum()
+            summaries.append({
+                "Horizon_Trading_Days": int(horizon), "Trades": int(len(d)),
+                "Winning_Trades": int((p > 0).sum()), "Losing_Trades": int((p < 0).sum()),
+                "Win_Rate_Pct": round(float((p > 0).mean() * 100), 2),
+                "Gross_PnL_INR": round(float(d["Gross_PnL_INR"].sum()), 2),
+                "Estimated_Costs_INR": round(float((d["Entry_Cost_INR"] + d["Exit_Cost_INR"]).sum()), 2),
+                "Net_PnL_INR": round(float(p.sum()), 2),
+                "Average_Net_PnL_INR": round(float(p.mean()), 2),
+                "Profit_Factor": round(gp / gl, 3) if gl else np.inf,
+                "Max_TradeSequence_Drawdown_INR": round(float((cum - cum.cummax()).min()), 2),
+                "Average_Holding_Trading_Days": round(float(d["Holding_Trading_Days"].mean()), 2),
+                "Stop_Loss_Trades": int((d["Exit_Reason"] == "STOP_LOSS").sum()),
+                "Profit_Target_Trades": int((d["Exit_Reason"] == "PROFIT_TARGET").sum()),
+            })
     trades_df, summary_df = pd.DataFrame(all_trades), pd.DataFrame(summaries)
     trades_df.to_csv(os.path.join(output_dir, "ratio_breakout_pnl_trades.csv"), index=False)
     summary_df.to_csv(os.path.join(output_dir, "ratio_breakout_pnl_summary.csv"), index=False)
