@@ -1,0 +1,63 @@
+name: OpenChart Expired Futures Data Probe
+
+on:
+  workflow_dispatch:
+    inputs:
+      symbol:
+        description: "NSE stock symbol"
+        required: true
+        default: "ABB"
+        type: string
+      expiry:
+        description: "Exact contract expiry (YYYY-MM-DD)"
+        required: true
+        default: "2024-10-31"
+        type: string
+      start:
+        description: "Data start date (YYYY-MM-DD)"
+        required: true
+        default: "2024-10-01"
+        type: string
+      end:
+        description: "Data end date (YYYY-MM-DD)"
+        required: true
+        default: "2024-10-31"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout isolated research probe
+        uses: actions/checkout@v4
+        with:
+          ref: research/openchart-expired-futures-test
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install OpenChart
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install openchart pandas
+      - name: Run exact-expiry probe
+        run: |
+          python scripts/openchart_expired_futures_probe.py \
+            --symbol "${{ inputs.symbol }}" \
+            --expiry "${{ inputs.expiry }}" \
+            --start "${{ inputs.start }}" \
+            --end "${{ inputs.end }}" \
+            --interval 5m \
+            --out openchart_probe
+      - name: Upload probe report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: openchart-expired-futures-probe
+          path: openchart_probe/
+          if-no-files-found: warn
