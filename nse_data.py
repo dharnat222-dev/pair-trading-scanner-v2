@@ -263,6 +263,7 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
             new_match = same_day_contracts[same_day_contracts["ExpiryDate"] == new_expiry]
             if old_match.empty or new_match.empty:
                 missing_roll_gap.append(f"{symbol}:{pd.Timestamp(current['TradeDate']).date()}")
+                unsafe_roll_symbols.add(symbol)
                 continue
 
             old_close = float(old_match.iloc[0]["Close"])
@@ -270,6 +271,7 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
             gap = new_close - old_close
             if not (pd.notna(gap) and abs(gap) < max(abs(old_close), abs(new_close), 1.0)):
                 missing_roll_gap.append(f"{symbol}:{pd.Timestamp(current['TradeDate']).date()}")
+                unsafe_roll_symbols.add(symbol)
                 continue
 
             # Shift all observations before the roll by the observed contract gap.
