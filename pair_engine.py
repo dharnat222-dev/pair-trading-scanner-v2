@@ -286,21 +286,27 @@ class PairAnalyzer:
             # 2. DATA CLEANING
             # ==============================================
 
-            s1 = close_prices[ticker1].values
-            s2 = close_prices[ticker2].values
-
-            mask = (
-                (~np.isnan(s1))
-                & (~np.isnan(s2))
+            pair_prices = close_prices[[ticker1, ticker2]].apply(
+                pd.to_numeric, errors="coerce"
             )
+            valid_mask = pair_prices.notna().all(axis=1).to_numpy()
+            valid_positions = np.flatnonzero(valid_mask)
 
-            s1_clean = s1[mask]
-            s2_clean = s2[mask]
-
-            if len(s1_clean) < self.min_data_points:
-
+            if len(valid_positions) < self.min_data_points:
                 return None, "Length"
 
+            # Statistical tests below assume equally spaced daily observations.
+            # Use only the latest uninterrupted run on the exchange-session
+            # index; never compress missing sessions into adjacent observations.
+            breaks = np.where(np.diff(valid_positions) != 1)[0] + 1
+            contiguous_runs = np.split(valid_positions, breaks)
+            latest_run = contiguous_runs[-1]
+            if len(latest_run) < self.min_data_points:
+                return None, "Length"
+
+            pair_prices = pair_prices.iloc[latest_run]
+            s1_clean = pair_prices[ticker1].to_numpy(dtype=float)
+            s2_clean = pair_prices[ticker2].to_numpy(dtype=float)
             length = len(s1_clean)
 
             rolling_window = min(
@@ -313,10 +319,10 @@ class PairAnalyzer:
             # Avoid spurious correlation caused by trending price levels.
             # ==============================================
 
-            returns1 = pd.Series(s1_clean).pct_change().replace(
+            returns1 = pd.Series(s1_clean, index=pair_prices.index).pct_change(fill_method=None).replace(
                 [np.inf, -np.inf], np.nan
             ).dropna()
-            returns2 = pd.Series(s2_clean).pct_change().replace(
+            returns2 = pd.Series(s2_clean, index=pair_prices.index).pct_change(fill_method=None).replace(
                 [np.inf, -np.inf], np.nan
             ).dropna()
             aligned_returns = pd.concat(

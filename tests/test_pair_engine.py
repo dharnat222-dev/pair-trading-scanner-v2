@@ -121,3 +121,18 @@ def test_mean_reversion_metric_is_explicitly_a_score():
     score = pair_engine.get_mean_reversion_score(row)
     assert 0 <= score <= 100
     assert pair_engine.get_mean_reversion_probability(row) == pytest.approx(score)
+
+
+def test_pair_with_missing_session_is_not_compressed_into_daily_series():
+    # Insert a missing common session late enough that no 60-session
+    # uninterrupted sample remains after it.
+    n = 80
+    steps = 0.01 + np.sin(np.arange(n)) * 0.001
+    x = 100.0 * np.cumprod(1.0 + steps)
+    residual = np.sin(np.arange(n) * 1.7) * 0.0005
+    prices = pd.DataFrame({"X": x, "Y": x + residual})
+    prices.iloc[40, prices.columns.get_loc("X")] = np.nan
+    analyzer = pair_engine.PairAnalyzer()
+    result, reason = analyzer.analyze_pair("X", "Y", prices, volume_data=None)
+    assert result is None
+    assert reason == "Length"

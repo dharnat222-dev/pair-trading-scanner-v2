@@ -370,7 +370,7 @@ def main():
                     pair_set.add((t1, t2))
                     pairs.append((t1, t2))
 
-    returns = close_prices.sort_index().pct_change().replace(
+    returns = close_prices.sort_index().pct_change(fill_method=None).replace(
         [np.inf, -np.inf], np.nan
     )
     correlation_matrix = returns.corr(min_periods=60)

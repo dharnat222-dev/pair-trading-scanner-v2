@@ -21,6 +21,102 @@ BASE = "https://nsearchives.nseindia.com/content/fo"
 REPORTS = "https://www.nseindia.com/all-reports-derivatives"
 CACHE_DIR = Path("cache/nse_bhavcopy")
 MIN_HISTORY_ROWS = 60
+
+# NSE F&O trading holidays from annual derivatives-segment circulars:
+# 2023: NSE/FAOP/54759; 2024: NSE/FAOP/59723
+# 2025: NSE/FAOP/65588; 2026: NSE/FAOP/71777
+# Fail closed for years not covered here; weekdays are not all sessions.
+NSE_FO_SPECIAL_SESSIONS = {
+    # Official special live sessions / Muhurat sessions in the covered period.
+    date(2023, 11, 12),  # Diwali Muhurat
+    date(2024, 1, 20),   # Special Saturday live session
+    date(2024, 3, 2),    # Special Saturday live session
+    date(2024, 11, 1),   # Diwali Muhurat
+    date(2025, 2, 1),    # Union Budget Saturday live session
+    date(2025, 10, 21),  # Diwali Muhurat
+    date(2026, 11, 8),   # Diwali Muhurat
+}
+
+NSE_FO_HOLIDAYS = {
+    2023: {
+        "2023-01-26", "2023-03-07", "2023-03-30", "2023-04-04",
+        "2023-04-07", "2023-04-14", "2023-05-01", "2023-06-28",
+        "2023-08-15", "2023-09-19", "2023-10-02", "2023-10-24",
+        "2023-11-14", "2023-11-27", "2023-12-25",
+    },
+    2024: {
+        "2024-01-26", "2024-03-08", "2024-03-25", "2024-03-29",
+        "2024-04-11", "2024-04-17", "2024-05-01", "2024-06-17",
+        "2024-07-17", "2024-08-15", "2024-10-02", "2024-11-01",
+        "2024-11-15", "2024-12-25",
+    },
+    2025: {
+        "2025-02-26", "2025-03-14", "2025-03-31", "2025-04-10",
+        "2025-04-14", "2025-04-18", "2025-05-01", "2025-08-15",
+        "2025-08-27", "2025-10-02", "2025-10-21", "2025-10-22",
+        "2025-11-05", "2025-12-25",
+    },
+    2026: {
+        "2026-01-26", "2026-03-03", "2026-03-26", "2026-03-31",
+        "2026-04-03", "2026-04-14", "2026-05-01", "2026-05-28",
+        "2026-06-26", "2026-09-14", "2026-10-02", "2026-10-20",
+        "2026-11-10", "2026-11-24", "2026-12-25",
+    },
+}
+
+
+def _expected_nse_fo_sessions(start_day: date, end_day: date) -> list[date]:
+    """Return expected NSE F&O sessions using the published annual calendars."""
+    if end_day < start_day:
+        return []
+    years = range(start_day.year, end_day.year + 1)
+    unsupported = [year for year in years if year not in NSE_FO_HOLIDAYS]
+    if unsupported:
+        raise RuntimeError(
+            "NSE F&O holiday calendar is not configured for year(s): "
+            + ", ".join(map(str, unsupported))
+            + ". Update the official calendar before scanning."
+        )
+    holidays = set().union(*(NSE_FO_HOLIDAYS[year] for year in years))
+    sessions = []
+    day = start_day
+    while day <= end_day:
+        if (
+            (day.weekday() < 5 and day.isoformat() not in holidays)
+            or day in NSE_FO_SPECIAL_SESSIONS
+        ):
+            sessions.append(day)
+        day += timedelta(days=1)
+    return sessions
+
+
+def _validate_bhavcopy_trade_date(frame: pd.DataFrame, requested_day: date) -> None:
+    """Reject an archive whose embedded trade date differs from its filename date."""
+    if "TradDt" not in frame.columns:
+        raise RuntimeError(f"NSE Bhavcopy schema changed on {requested_day}; missing TradDt")
+    file_trade_dates = pd.to_datetime(frame["TradDt"], errors="coerce").dropna().dt.date.unique()
+    if len(file_trade_dates) != 1 or file_trade_dates[0] != requested_day:
+        raise RuntimeError(
+            f"NSE Bhavcopy date mismatch for requested {requested_day}: "
+            f"file contains {list(file_trade_dates[:3])}"
+        )
+
+
+def _validate_bhavcopy_session_coverage(
+    start_day: date, end_day: date, available_days: set[date]
+) -> None:
+    """Fail closed if an expected F&O session has no downloaded Bhavcopy."""
+    missing = [
+        day for day in _expected_nse_fo_sessions(start_day, end_day)
+        if day not in available_days
+    ]
+    if missing:
+        sample = ", ".join(day.isoformat() for day in missing[:12])
+        extra = f" (+{len(missing) - 12} more)" if len(missing) > 12 else ""
+        raise RuntimeError(
+            f"Missing NSE F&O Bhavcopy for {len(missing)} expected trading session(s): "
+            f"{sample}{extra}. Refusing to calculate returns across missing market days."
+        )
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36",
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -56,11 +152,13 @@ def _find_price_anomaly_symbols(close: pd.DataFrame, max_abs_daily_return: float
     flagged = set()
     for symbol in close.columns:
         series = pd.to_numeric(close[symbol], errors="coerce")
-        finite = series.dropna()
-        if finite.empty or not np.isfinite(finite.to_numpy(dtype=float)).all() or (finite <= 0).any():
+        observed = series.dropna()
+        if observed.empty or not np.isfinite(observed.to_numpy(dtype=float)).all() or (observed <= 0).any():
             flagged.add(symbol)
             continue
-        returns = finite.sort_index().pct_change(fill_method=None)
+        # Keep missing exchange-session rows in place. Dropping them first
+        # would turn a multi-session move into a false one-day return.
+        returns = series.sort_index().pct_change(fill_method=None)
         if (returns.abs() > max_abs_daily_return).any():
             flagged.add(symbol)
     return flagged
@@ -186,10 +284,11 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
     first_day = today - timedelta(days=max(lookback_days, 365))
     contract_frames = []
     attempted = downloaded = missing = 0
+    available_bhavcopy_days: set[date] = set()
 
     day = first_day
     while day <= today:
-        if day.weekday() < 5:
+        if day.weekday() < 5 or day in NSE_FO_SPECIAL_SESSIONS:
             attempted += 1
             try:
                 frame = _download_day(session, day)
@@ -199,11 +298,13 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
                 missing += 1
             else:
                 downloaded += 1
+                available_bhavcopy_days.add(day)
                 required = {"TradDt", "TckrSymb", "FinInstrmTp", "XpryDt", "ClsPric",
                             "TtlTradgVol", "OpnIntrst", "NewBrdLotQty"}
                 absent = required - set(frame.columns)
                 if absent:
                     raise RuntimeError(f"NSE Bhavcopy schema changed on {day}; missing {sorted(absent)}")
+                _validate_bhavcopy_trade_date(frame, day)
                 types = frame["FinInstrmTp"].astype(str).str.strip().str.upper()
                 frame = frame[(types == "STF") &
                               frame["TckrSymb"].astype(str).str.strip().str.upper().isin(wanted)].copy()
@@ -215,17 +316,32 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
                     frame["OpenInterest"] = pd.to_numeric(frame["OpnIntrst"], errors="coerce")
                     frame["LotSize"] = pd.to_numeric(frame["NewBrdLotQty"], errors="coerce")
                     frame["Symbol"] = frame["TckrSymb"].astype(str).str.strip().str.upper()
+                    # Preserve exact source fields for audit of anomaly exclusions.
+                    raw_columns = {
+                        "Raw_TradDt": "TradDt",
+                        "Raw_TckrSymb": "TckrSymb",
+                        "Raw_FinInstrmTp": "FinInstrmTp",
+                        "Raw_XpryDt": "XpryDt",
+                        "Raw_ClsPric": "ClsPric",
+                        "Raw_TtlTradgVol": "TtlTradgVol",
+                        "Raw_OpnIntrst": "OpnIntrst",
+                        "Raw_NewBrdLotQty": "NewBrdLotQty",
+                    }
+                    for output_column, source_column in raw_columns.items():
+                        frame[output_column] = frame[source_column]
                     frame = frame.dropna(subset=["TradeDate", "ExpiryDate", "Close", "OpenInterest", "LotSize"])
                     frame = frame[(frame["LotSize"] > 0) & (frame["ExpiryDate"].dt.date >= day)]
                     if not frame.empty:
                         contract_frames.append(
                             frame[["TradeDate", "ExpiryDate", "Symbol", "Close", "Volume",
-                                   "OpenInterest", "LotSize"]].copy()
+                                   "OpenInterest", "LotSize", *raw_columns.keys()]].copy()
                         )
             if attempted % 20 == 0:
                 print(f"NSE history progress: {attempted} weekdays checked; {downloaded} files loaded; {missing} unavailable", flush=True)
             time.sleep(0.12)
         day += timedelta(days=1)
+
+    _validate_bhavcopy_session_coverage(first_day, today, available_bhavcopy_days)
 
     if not contract_frames:
         raise RuntimeError("NSE returned no Stock Futures (STF) history for the requested universe.")
@@ -310,8 +426,32 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
     close = selected.pivot(index="TradeDate", columns="Symbol", values="AdjustedClose").sort_index()
     if close.index.has_duplicates or close.columns.has_duplicates:
         raise RuntimeError("NSE adjusted futures panel contains duplicate dates or symbols.")
+    # Reinsert every expected exchange session. Otherwise a day with no rows
+    # for the selected universe disappears from the index and later statistics
+    # can mistake a multi-session gap for one daily observation.
+    expected_session_index = pd.DatetimeIndex(
+        pd.to_datetime(_expected_nse_fo_sessions(first_day, today)),
+        name="TradeDate",
+    )
+    close = close.reindex(expected_session_index)
     anomaly_symbols = _find_price_anomaly_symbols(close)
     if anomaly_symbols:
+        audit_columns = [
+            "TradeDate", "Symbol", "ExpiryDate", "Close", "Volume",
+            "OpenInterest", "LotSize", "Raw_TradDt", "Raw_TckrSymb",
+            "Raw_FinInstrmTp", "Raw_XpryDt", "Raw_ClsPric",
+            "Raw_TtlTradgVol", "Raw_OpnIntrst", "Raw_NewBrdLotQty",
+        ]
+        anomaly_raw_rows = contracts.loc[
+            contracts["Symbol"].isin(anomaly_symbols), audit_columns
+        ].sort_values(["Symbol", "TradeDate", "ExpiryDate"])
+        Path("output").mkdir(parents=True, exist_ok=True)
+        anomaly_raw_rows.to_csv("output/anomaly_raw_bhavcopy_rows.csv", index=False)
+        print(
+            f"Saved {len(anomaly_raw_rows)} original NSE Bhavcopy contract rows "
+            "for anomaly-excluded symbols: output/anomaly_raw_bhavcopy_rows.csv",
+            flush=True,
+        )
         examples = ", ".join(sorted(anomaly_symbols)[:30])
         print(
             f"Excluding {len(anomaly_symbols)} symbol(s) with invalid prices or unverified >25% daily moves "
@@ -321,11 +461,11 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
         selected = selected.loc[~selected["Symbol"].isin(anomaly_symbols)].copy()
     if selected.empty:
         raise RuntimeError("No symbols remain after per-symbol price anomaly checks.")
-    close = selected.pivot(index="TradeDate", columns="Symbol", values="AdjustedClose").sort_index()
-    actual_close = selected.pivot(index="TradeDate", columns="Symbol", values="Close").sort_index()
-    traded_volume = selected.pivot(index="TradeDate", columns="Symbol", values="Volume").sort_index()
-    open_interest = selected.pivot(index="TradeDate", columns="Symbol", values="OpenInterest").sort_index()
-    lot_size = selected.pivot(index="TradeDate", columns="Symbol", values="LotSize").sort_index()
+    close = selected.pivot(index="TradeDate", columns="Symbol", values="AdjustedClose").sort_index().reindex(expected_session_index)
+    actual_close = selected.pivot(index="TradeDate", columns="Symbol", values="Close").sort_index().reindex(expected_session_index)
+    traded_volume = selected.pivot(index="TradeDate", columns="Symbol", values="Volume").sort_index().reindex(expected_session_index)
+    open_interest = selected.pivot(index="TradeDate", columns="Symbol", values="OpenInterest").sort_index().reindex(expected_session_index)
+    lot_size = selected.pivot(index="TradeDate", columns="Symbol", values="LotSize").sort_index().reindex(expected_session_index)
 
     before_history_filter = list(close.columns)
     close = close.dropna(axis=1, thresh=MIN_HISTORY_ROWS)
