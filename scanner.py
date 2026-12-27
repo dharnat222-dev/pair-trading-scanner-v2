@@ -19,6 +19,7 @@ from expiry_contract_backtest import backtest_expiry_pairs
 
 MAX_WORKERS = 3
 TELEGRAM_MAX_LENGTH = 4000
+LAST_DATA_DATE = None
 MAX_ONE_LOT_VALUE_DIFFERENCE = 150000  # INR; reject pairs above this difference
 
 try:
@@ -94,7 +95,8 @@ def build_telegram_report(df_entry, df_wait, status="COMPLETE"):
     n_wait = 0 if df_wait is None else len(df_wait)
     header = (
         "PAIR TRADING NEXT-DAY WATCHLIST\n"
-        f"Date: {datetime.now(IST).strftime('%d-%b-%Y %I:%M %p')}\n"
+        f"Scan Date/Time: {datetime.now(IST).strftime('%d-%b-%Y %I:%M %p')}\n"
+        f"Data Date: {LAST_DATA_DATE if LAST_DATA_DATE is not None else 'UNAVAILABLE'}\n"
         f"Status: {status}\nENTRY WATCHLIST: {n_entry} | WAITING: {n_wait}\n"
         "Next trading day 9:30 AM: manually confirm live conditions. No auto-entry.\n"
         "================================\n\n"
@@ -186,7 +188,9 @@ def fetch_data_individual(tickers, start_date, end_date):
     oi_df = oi_df.reindex(index=close_df.index, columns=close_df.columns)
     lot_size_df = lot_size_df.reindex(index=close_df.index, columns=close_df.columns)
     actual_close_df = actual_close_df.reindex(index=close_df.index, columns=close_df.columns)
-    print(f"NSE data loaded: {close_df.shape[1]} stocks, {close_df.shape[0]} trading dates.", flush=True)
+    global LAST_DATA_DATE
+    LAST_DATA_DATE = pd.Timestamp(close_df.index.max()).date()
+    print(f"NSE data loaded: {close_df.shape[1]} stocks, {close_df.shape[0]} trading dates; latest TradeDate={LAST_DATA_DATE}.", flush=True)
     print("Data panels: adjusted close for signals; actual close + actual lot size for one-lot value; volume and OI.", flush=True)
     return close_df, volume_df, oi_df, lot_size_df, actual_close_df, contract_history
 
