@@ -22,9 +22,10 @@ REPORTS = "https://www.nseindia.com/all-reports-derivatives"
 CACHE_DIR = Path("cache/nse_bhavcopy")
 MIN_HISTORY_ROWS = 60
 
-# NSE F&O trading holidays from the Exchange's annual derivatives-segment
-# circulars. Keep this explicit and fail closed for years not covered here;
-# a weekday is not automatically a trading session.
+# NSE F&O trading holidays from annual derivatives-segment circulars:
+# 2023: NSE/FAOP/54759; 2024: NSE/FAOP/59723
+# 2025: NSE/FAOP/65588; 2026: NSE/FAOP/71777
+# Fail closed for years not covered here; weekdays are not all sessions.
 NSE_FO_HOLIDAYS = {
     2023: {
         "2023-01-26", "2023-03-07", "2023-03-30", "2023-04-04",
@@ -277,6 +278,12 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
                 absent = required - set(frame.columns)
                 if absent:
                     raise RuntimeError(f"NSE Bhavcopy schema changed on {day}; missing {sorted(absent)}")
+                file_trade_dates = pd.to_datetime(frame["TradDt"], errors="coerce").dropna().dt.date.unique()
+                if len(file_trade_dates) != 1 or file_trade_dates[0] != day:
+                    raise RuntimeError(
+                        f"NSE Bhavcopy date mismatch for requested {day}: "
+                        f"file contains {list(file_trade_dates[:3])}"
+                    )
                 types = frame["FinInstrmTp"].astype(str).str.strip().str.upper()
                 frame = frame[(types == "STF") &
                               frame["TckrSymb"].astype(str).str.strip().str.upper().isin(wanted)].copy()
