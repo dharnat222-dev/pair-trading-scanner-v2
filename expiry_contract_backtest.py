@@ -85,6 +85,36 @@ def _scanner_residual_zscore_series(history: pd.DataFrame, ticker1: str, ticker2
     return pd.Series(z_values, index=pair.index, name="Z_Score")
 
 
+def _passes_fast_pair_gates(history: pd.DataFrame, ticker1: str, ticker2: str,
+                            analyzer: PairAnalyzer) -> bool:
+    """Cheap historical filters applied before the slower cointegration test."""
+    pair = history[[ticker1, ticker2]].dropna()
+    if len(pair) < analyzer.min_data_points:
+        return False
+    s1 = pair[ticker1].to_numpy(dtype=float)
+    s2 = pair[ticker2].to_numpy(dtype=float)
+    r1 = pd.Series(s1).pct_change().replace([np.inf, -np.inf], np.nan).dropna()
+    r2 = pd.Series(s2).pct_change().replace([np.inf, -np.inf], np.nan).dropna()
+    aligned = pd.concat([r1.rename("r1"), r2.rename("r2")], axis=1).dropna()
+    if len(aligned) < analyzer.min_data_points - 1:
+        return False
+    corr = aligned["r1"].corr(aligned["r2"])
+    if not np.isfinite(corr) or corr < analyzer.correlation_threshold:
+        return False
+    return_window = min(60, len(aligned))
+    rolling_corr = aligned["r1"].tail(return_window).corr(
+        aligned["r2"].tail(return_window)
+    )
+    if not np.isfinite(rolling_corr) or rolling_corr < 0.50:
+        return False
+    design = np.column_stack((np.ones(len(s1)), s1))
+    try:
+        beta = float(np.linalg.lstsq(design, s2, rcond=None)[0][1])
+    except (ValueError, np.linalg.LinAlgError, IndexError):
+        return False
+    return np.isfinite(beta) and analyzer.beta_min <= beta <= analyzer.beta_max
+
+
 def _scanner_residual_zscore(history: pd.DataFrame, ticker1: str, ticker2: str,
                              zscore_window: int = 30):
     """Return latest valid value; retained as a small testable helper."""
@@ -139,6 +169,7 @@ def backtest_expiry_pairs(adjusted_prices, contract_history, candidate_pairs,
         "candidate_pairs_received": 0,
         "historical_signals_pre_screen": 0,
         "historical_signals_passed_pair_analyzer": 0,
+        "fast_historical_gate_rejected": 0,
         "rejected_pair_analyzer": 0,
         "rejected_entry_contract_or_lot_value": 0,
         "rejected_lot_size_changed_during_contract": 0,
@@ -175,6 +206,13 @@ def backtest_expiry_pairs(adjusted_prices, contract_history, candidate_pairs,
             if last_exit is not None and signal_date <= last_exit:
                 continue
             audit["historical_signals_pre_screen"] += 1
+
+            # Apply the cheap historical return-correlation and beta gates first.
+            # This avoids thousands of unnecessary Engle-Granger cointegration fits.
+            history = prices.iloc[:signal_i + 1]
+            if not _passes_fast_pair_gates(history, t1, t2, analyzer):
+                audit["fast_historical_gate_rejected"] += 1
+                continue
 
             # Re-run the actual scanner's complete filters on this historical
             # date; analyze_pair truncates every input at signal_i (no future data).
