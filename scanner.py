@@ -203,6 +203,77 @@ analyzer = PairAnalyzer()
 
 
 
+
+def backtest_ratio_breakouts(series, output_dir="output", horizons=(5,  10, 20)):
+    """Event-based ratio Z-score reversion audit; reports signal statistics, not PnL."""
+    if series is None or series.empty:
+        pd.DataFrame().to_csv(os.path.join(output_dir, "ratio_breakout_events.csv"), index=False)
+        pd.DataFrame().to_csv(os.path.join(output_dir, "ratio_breakout_backtest_summary.csv"), index=False)
+        print("Ratio breakout backtest: no time-series rows available.", flush=True)
+        return pd.DataFrame(), pd.DataFrame()
+
+    events = []
+    for (t1, t2), raw in series.groupby(["Ticker1", "Ticker2"], sort=True):
+        frame = raw.sort_values("Date").reset_index(drop=True).copy()
+        frame["Date"] = pd.to_datetime(frame["Date"], errors="coerce")
+        frame = frame.dropna(subset=["Date", "Ratio_ZScore30", "Ratio_MA30", "Ratio_STD30"])
+        frame = frame[frame["Ratio_STD30"] > 0].reset_index(drop=True)
+        z = frame["Ratio_ZScore30"].astype(float)
+        # Count only the first day of each continuous +/-2SD excursion.
+        signal_mask = ((z >= 2) & (z.shift(1).fillna(0) < 2)) | ((z <= -2) & (z.shift(1).fillna(0) > -2))
+        for idx in frame.index[signal_mask]:
+            entry = frame.iloc[idx]
+            entry_z = float(entry["Ratio_ZScore30"])
+            row = {
+                "Ticker1": t1, "Ticker2": t2,
+                "SignalDate": entry["Date"].date().isoformat(),
+                "Direction": "RATIO_HIGH" if entry_z >= 2 else "RATIO_LOW",
+                "Suggested_Ratio_Convergence": f"SHORT {t1} / LONG {t2}" if entry_z >= 2 else f"LONG {t1} / SHORT {t2}",
+                "Entry_Ratio": float(entry["Ratio"]),
+                "Entry_Z": entry_z,
+                "Frozen_MA30": float(entry["Ratio_MA30"]),
+                "Frozen_STD30": float(entry["Ratio_STD30"]),
+            }
+            for horizon in horizons:
+                future_idx = idx + int(horizon)
+                if future_idx >= len(frame):
+                    row[f"Z_{horizon}D"] = np.nan
+                    row[f"Z_Improvement_{horizon}D"] = np.nan
+                    row[f"Reverted_{horizon}D"] = np.nan
+                    continue
+                future = frame.iloc[future_idx]
+                future_z = (float(future["Ratio"]) - row["Frozen_MA30"]) / row["Frozen_STD30"]
+                improvement = abs(entry_z) - abs(future_z)
+                row[f"Z_{horizon}D"] = future_z
+                row[f"Z_Improvement_{horizon}D"] = improvement
+                row[f"Reverted_{horizon}D"] = bool(improvement > 0)
+            events.append(row)
+
+    event_df = pd.DataFrame(events)
+    summary_rows = []
+    if not event_df.empty:
+        for horizon in horizons:
+            col = f"Reverted_{horizon}D"
+            valid = event_df[col].dropna()
+            improvements = event_df[f"Z_Improvement_{horizon}D"].dropna()
+            summary_rows.append({
+                "Horizon_Trading_Days": int(horizon),
+                "Signals_With_Forward_Data": int(len(valid)),
+                "Pairs_With_Signals": int(event_df.loc[event_df[col].notna(), ["Ticker1", "Ticker2"]].drop_duplicates().shape[0]),
+                "Z_Reversion_Win_Rate_Pct": round(float(valid.astype(bool).mean() * 100), 2) if len(valid) else np.nan,
+                "Average_Absolute_Z_Improvement": round(float(improvements.mean()), 4) if len(improvements) else np.nan,
+                "Median_Absolute_Z_Improvement": round(float(improvements.median()), 4) if len(improvements) else np.nan,
+            })
+    summary_df = pd.DataFrame(summary_rows)
+    event_df.to_csv(os.path.join(output_dir, "ratio_breakout_events.csv"), index=False)
+    summary_df.to_csv(os.path.join(output_dir, "ratio_breakout_backtest_summary.csv"), index=False)
+    print(f"Ratio breakout event backtest: {len(event_df)} non-overlapping breakout episodes.", flush=True)
+    if not summary_df.empty:
+        print(summary_df.to_string(index=False), flush=True)
+    print("Backtest measures frozen-band Z-score contraction only; it is NOT a net PnL or profitability test.", flush=True)
+    return event_df, summary_df
+
+
 def build_ratio_analysis(close_prices, qualified_pairs, output_dir="output"):
     """Export simple price-ratio bands for qualified pairs; diagnostic only, not an entry rule."""
     summary_rows, series_frames = [], []
@@ -546,11 +617,12 @@ def main():
         df["Position_Size"] = df.apply(get_position_size, axis=1)
         df["Trade_Quality"] = df.apply(get_trade_quality, axis=1)
         df = df.sort_values(by=["Net_Score", "Abs_Z"], ascending=[False, False])
-        build_ratio_analysis(
+        ratio_summary, ratio_series = build_ratio_analysis(
             close_prices,
             list(zip(df["Ticker1"].astype(str), df["Ticker2"].astype(str))),
             output_dir
         )
+        backtest_ratio_breakouts(ratio_series, output_dir)
 
         final_columns = [
             "Ticker1", "Action1", "Ticker2", "Action2", "Net_Score", "Z_Score",
