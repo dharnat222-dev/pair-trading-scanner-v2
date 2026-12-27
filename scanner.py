@@ -15,6 +15,7 @@ from pair_engine import *
 from sector_map import get_sectors, MIN_STOCKS_PER_PAIR_SECTOR
 from nse_sector_sync import fetch_nse_dynamic_sector_map
 from nse_data import get_latest_stock_futures_universe, load_nse_futures_history
+from expiry_contract_backtest import backtest_expiry_pairs
 
 MAX_WORKERS = 3
 TELEGRAM_MAX_LENGTH = 4000
@@ -176,8 +177,8 @@ END_DATE = datetime.now(IST).strftime("%Y-%m-%d")
 
 def fetch_data_individual(tickers, start_date, end_date):
     print(f"Fetching {len(tickers)} stocks from NSE daily futures Bhavcopy...", flush=True)
-    close_df, volume_df, oi_df, lot_size_df, actual_close_df = load_nse_futures_history(
-        tickers, lookback_days=365, include_lot_size=True, include_actual_close=True
+    close_df, volume_df, oi_df, lot_size_df, actual_close_df, contract_history = load_nse_futures_history(
+        tickers, lookback_days=365, include_lot_size=True, include_actual_close=True, include_contract_history=True
     )
     if close_df.empty:
         raise RuntimeError("NSE returned empty futures close data.")
@@ -187,7 +188,7 @@ def fetch_data_individual(tickers, start_date, end_date):
     actual_close_df = actual_close_df.reindex(index=close_df.index, columns=close_df.columns)
     print(f"NSE data loaded: {close_df.shape[1]} stocks, {close_df.shape[0]} trading dates.", flush=True)
     print("Data panels: adjusted close for signals; actual close + actual lot size for one-lot value; volume and OI.", flush=True)
-    return close_df, volume_df, oi_df, lot_size_df, actual_close_df
+    return close_df, volume_df, oi_df, lot_size_df, actual_close_df, contract_history
 
 
 TICKERS = get_ticker_universe()
@@ -487,7 +488,7 @@ def main():
     status = "COMPLETE"
 
     print("Fetching market data...", flush=True)
-    close_prices, volume_data, oi_data, lot_size_data, actual_close_prices = fetch_data_individual(TICKERS, START_DATE, END_DATE)
+    close_prices, volume_data, oi_data, lot_size_data, actual_close_prices, contract_history = fetch_data_individual(TICKERS, START_DATE, END_DATE)
     fetch_done = time.time()
 
     if close_prices.empty:
@@ -760,12 +761,11 @@ def main():
             output_dir
         )
         backtest_ratio_breakouts(ratio_series, output_dir)
-        backtest_ratio_breakouts_pnl(
-            close_prices, actual_close_prices, lot_size_data,
+        backtest_expiry_pairs(
+            close_prices, contract_history,
             list(zip(df["Ticker1"].astype(str), df["Ticker2"].astype(str))),
-            output_dir=output_dir, horizons=(5, 10, 20),
-            stop_loss=10000.0, profit_target=25000.0,
-            cost_rate_per_side=0.00112
+            output_dir=output_dir, stop_loss=10000.0,
+            profit_target=25000.0, cost_rate_per_side=0.00112
         )
 
         final_columns = [
