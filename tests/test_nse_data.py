@@ -25,33 +25,37 @@ def test_future_trade_date_is_rejected():
 
 
 
-def test_price_panel_rejects_non_positive_prices():
+def test_price_panel_flags_only_symbol_with_non_positive_prices():
     import pandas as pd
-    from nse_data import _validate_price_panel
+    from nse_data import _find_price_anomaly_symbols
 
-    panel = pd.DataFrame({"ABC": [100.0, 0.0]}, index=pd.date_range("2026-01-01", periods=2))
-    with pytest.raises(RuntimeError, match="zero or negative"):
-        _validate_price_panel(panel)
+    panel = pd.DataFrame(
+        {"GOOD": [100.0, 101.0], "BAD": [100.0, 0.0]},
+        index=pd.date_range("2026-01-01", periods=2),
+    )
+    assert _find_price_anomaly_symbols(panel) == {"BAD"}
 
 
-def test_price_panel_rejects_unverified_large_daily_jump():
+def test_price_panel_flags_large_daily_jump_per_symbol():
     import pandas as pd
-    from nse_data import _validate_price_panel
+    from nse_data import _find_price_anomaly_symbols
 
-    panel = pd.DataFrame({"ABC": [100.0, 140.0]}, index=pd.date_range("2026-01-01", periods=2))
-    with pytest.raises(RuntimeError, match="possible corporate action or data anomaly"):
-        _validate_price_panel(panel)
+    panel = pd.DataFrame(
+        {"GOOD": [100.0, 101.0], "CORP_ACTION_OR_BAD_DATA": [100.0, 140.0]},
+        index=pd.date_range("2026-01-01", periods=2),
+    )
+    assert _find_price_anomaly_symbols(panel) == {"CORP_ACTION_OR_BAD_DATA"}
 
 
 def test_price_panel_allows_normal_moves_and_sparse_listing_history():
     import pandas as pd
-    from nse_data import _validate_price_panel
+    from nse_data import _find_price_anomaly_symbols
 
     panel = pd.DataFrame(
         {"ABC": [100.0, 101.0, 102.0], "NEW": [None, 50.0, 50.5]},
         index=pd.date_range("2026-01-01", periods=3),
     )
-    _validate_price_panel(panel)
+    assert _find_price_anomaly_symbols(panel) == set()
 
 
 

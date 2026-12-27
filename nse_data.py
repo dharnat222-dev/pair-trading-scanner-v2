@@ -46,32 +46,24 @@ def _validate_history_freshness(latest_trade_date, today=None, max_age_days: int
         )
     return age_days
 
-def _validate_price_panel(close: pd.DataFrame, max_abs_daily_return: float = 0.25) -> None:
-    """Fail closed on invalid prices and unusually large unverified price jumps.
+def _find_price_anomaly_symbols(close: pd.DataFrame, max_abs_daily_return: float = 0.25) -> set[str]:
+    """Return symbols with invalid prices or unverified large daily moves.
 
-    A large jump is only an anomaly flag, not proof of a corporate action.
-    Bhavcopy alone does not provide an authoritative corporate-action factor.
+    This is a per-symbol safety hold, not a corporate-action adjustment.
     """
     if close.empty or close.shape[0] < 2 or close.shape[1] == 0:
         raise RuntimeError("NSE futures price panel is empty or too short.")
-    values = close.to_numpy(dtype=float)
-    finite = values[pd.notna(values)]
-    if finite.size == 0 or not np.isfinite(finite).all():
-        raise RuntimeError("NSE futures price panel contains no valid prices or non-finite values.")
-    if (finite <= 0).any():
-        raise RuntimeError("NSE futures price panel contains zero or negative prices.")
-    returns = close.sort_index().pct_change(fill_method=None)
-    anomalies = returns.abs() > max_abs_daily_return
-    if anomalies.any().any():
-        locations = []
-        for symbol in anomalies.columns[anomalies.any(axis=0)][:10]:
-            dates = anomalies.index[anomalies[symbol]].strftime("%Y-%m-%d").tolist()
-            locations.append(f"{symbol}:{','.join(dates[:3])}")
-        raise RuntimeError(
-            "Unverified large daily futures price move(s) detected; "
-            "possible corporate action or data anomaly. Review before scanning: "
-            + "; ".join(locations)
-        )
+    flagged = set()
+    for symbol in close.columns:
+        series = pd.to_numeric(close[symbol], errors="coerce")
+        finite = series.dropna()
+        if finite.empty or not np.isfinite(finite.to_numpy(dtype=float)).all() or (finite <= 0).any():
+            flagged.add(symbol)
+            continue
+        returns = finite.sort_index().pct_change(fill_method=None)
+        if (returns.abs() > max_abs_daily_return).any():
+            flagged.add(symbol)
+    return flagged
 
 
 def _exclude_unsafe_roll_symbols(selected: pd.DataFrame, unsafe_symbols: set[str]) -> pd.DataFrame:
@@ -316,11 +308,21 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
         f"({data_age_days} calendar days old).", flush=True
     )
     close = selected.pivot(index="TradeDate", columns="Symbol", values="AdjustedClose").sort_index()
-    actual_close = selected.pivot(index="TradeDate", columns="Symbol", values="Close").sort_index()
     if close.index.has_duplicates or close.columns.has_duplicates:
         raise RuntimeError("NSE adjusted futures panel contains duplicate dates or symbols.")
-    _validate_price_panel(close)
-    _validate_price_panel(actual_close)
+    anomaly_symbols = _find_price_anomaly_symbols(close)
+    if anomaly_symbols:
+        examples = ", ".join(sorted(anomaly_symbols)[:30])
+        print(
+            f"Excluding {len(anomaly_symbols)} symbol(s) with invalid prices or unverified >25% daily moves "
+            f"(possible corporate action/data anomaly): {examples}",
+            flush=True
+        )
+        selected = selected.loc[~selected["Symbol"].isin(anomaly_symbols)].copy()
+    if selected.empty:
+        raise RuntimeError("No symbols remain after per-symbol price anomaly checks.")
+    close = selected.pivot(index="TradeDate", columns="Symbol", values="AdjustedClose").sort_index()
+    actual_close = selected.pivot(index="TradeDate", columns="Symbol", values="Close").sort_index()
     traded_volume = selected.pivot(index="TradeDate", columns="Symbol", values="Volume").sort_index()
     open_interest = selected.pivot(index="TradeDate", columns="Symbol", values="OpenInterest").sort_index()
     lot_size = selected.pivot(index="TradeDate", columns="Symbol", values="LotSize").sort_index()
