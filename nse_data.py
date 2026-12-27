@@ -74,6 +74,19 @@ def _validate_price_panel(close: pd.DataFrame, max_abs_daily_return: float = 0.2
         )
 
 
+def _exclude_unsafe_roll_symbols(selected: pd.DataFrame, unsafe_symbols: set[str]) -> pd.DataFrame:
+    """Exclude symbols with unresolved futures rolls; retain all other symbols."""
+    if not unsafe_symbols:
+        return selected.copy()
+    safe = selected.loc[~selected["Symbol"].isin(unsafe_symbols)].copy()
+    if safe.empty:
+        raise RuntimeError(
+            "No symbols remain after excluding futures with unsafe expiry-roll history. "
+            "Refusing to scan discontinuous data."
+        )
+    return safe
+
+
 def _filename(day: date) -> str:
     return f"BhavCopy_NSE_FO_0_0_0_{day:%Y%m%d}_F_0000.csv.zip"
 
@@ -285,7 +298,7 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
             f"from this scan: {examples}",
             flush=True
         )
-        selected = selected[~selected["Symbol"].isin(unsafe_roll_symbols)].copy()
+    selected = _exclude_unsafe_roll_symbols(selected, unsafe_roll_symbols)
     if selected.empty:
         raise RuntimeError(
             "No symbols remain after excluding futures with unsafe expiry-roll history. "
