@@ -86,7 +86,7 @@ def _scanner_residual_zscore_series(history: pd.DataFrame, ticker1: str, ticker2
 
 
 def _passes_fast_pair_gates(history: pd.DataFrame, ticker1: str, ticker2: str,
-                            analyzer: PairAnalyzer) -> bool:
+                            analyzer) -> bool:
     """Cheap historical filters applied before the slower cointegration test."""
     pair = history[[ticker1, ticker2]].dropna()
     if len(pair) < analyzer.min_data_points:
