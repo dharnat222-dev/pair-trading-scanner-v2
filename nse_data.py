@@ -74,6 +74,19 @@ def _validate_price_panel(close: pd.DataFrame, max_abs_daily_return: float = 0.2
         )
 
 
+def _exclude_unsafe_roll_symbols(selected: pd.DataFrame, unsafe_symbols: set[str]) -> pd.DataFrame:
+    """Exclude symbols with unresolved futures rolls; retain all other symbols."""
+    if not unsafe_symbols:
+        return selected.copy()
+    safe = selected.loc[~selected["Symbol"].isin(unsafe_symbols)].copy()
+    if safe.empty:
+        raise RuntimeError(
+            "No symbols remain after excluding futures with unsafe expiry-roll history. "
+            "Refusing to scan discontinuous data."
+        )
+    return safe
+
+
 def _filename(day: date) -> str:
     return f"BhavCopy_NSE_FO_0_0_0_{day:%Y%m%d}_F_0000.csv.zip"
 
@@ -242,6 +255,7 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
     # normally coexist in the NSE Bhavcopy.
     roll_count = 0
     missing_roll_gap = []
+    unsafe_roll_symbols = set()
     for symbol, group in selected.groupby("Symbol", sort=False):
         row_indices = group.index.tolist()
         for pos in range(1, len(row_indices)):
@@ -262,6 +276,7 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
             new_match = same_day_contracts[same_day_contracts["ExpiryDate"] == new_expiry]
             if old_match.empty or new_match.empty:
                 missing_roll_gap.append(f"{symbol}:{pd.Timestamp(current['TradeDate']).date()}")
+                unsafe_roll_symbols.add(symbol)
                 continue
 
             old_close = float(old_match.iloc[0]["Close"])
@@ -269,17 +284,25 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
             gap = new_close - old_close
             if not (pd.notna(gap) and abs(gap) < max(abs(old_close), abs(new_close), 1.0)):
                 missing_roll_gap.append(f"{symbol}:{pd.Timestamp(current['TradeDate']).date()}")
+                unsafe_roll_symbols.add(symbol)
                 continue
 
             # Shift all observations before the roll by the observed contract gap.
             selected.loc[row_indices[:pos], "AdjustedClose"] += gap
             roll_count += 1
 
-    if missing_roll_gap:
+    if unsafe_roll_symbols:
+        examples = ", ".join(sorted(unsafe_roll_symbols)[:30])
+        print(
+            f"Excluding {len(unsafe_roll_symbols)} symbol(s) with unsafe expiry-roll history "
+            f"from this scan: {examples}",
+            flush=True
+        )
+    selected = _exclude_unsafe_roll_symbols(selected, unsafe_roll_symbols)
+    if selected.empty:
         raise RuntimeError(
-            f"{len(missing_roll_gap)} expiry roll(s) lack a valid two-contract overlap; "
-            "refusing to build a potentially discontinuous signal series. Examples: "
-            + ", ".join(missing_roll_gap[:10])
+            "No symbols remain after excluding futures with unsafe expiry-roll history. "
+            "Refusing to scan discontinuous data."
         )
 
     selected = selected.sort_values(["TradeDate", "Symbol"])
