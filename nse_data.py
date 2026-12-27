@@ -26,6 +26,17 @@ MIN_HISTORY_ROWS = 60
 # 2023: NSE/FAOP/54759; 2024: NSE/FAOP/59723
 # 2025: NSE/FAOP/65588; 2026: NSE/FAOP/71777
 # Fail closed for years not covered here; weekdays are not all sessions.
+NSE_FO_SPECIAL_SESSIONS = {
+    # Official special live sessions / Muhurat sessions in the covered period.
+    date(2023, 11, 12),  # Diwali Muhurat
+    date(2024, 1, 20),   # Special Saturday live session
+    date(2024, 3, 2),    # Special Saturday live session
+    date(2024, 11, 1),   # Diwali Muhurat
+    date(2025, 2, 1),    # Union Budget Saturday live session
+    date(2025, 10, 21),  # Diwali Muhurat
+    date(2026, 11, 8),   # Diwali Muhurat
+}
+
 NSE_FO_HOLIDAYS = {
     2023: {
         "2023-01-26", "2023-03-07", "2023-03-30", "2023-04-04",
@@ -70,7 +81,10 @@ def _expected_nse_fo_sessions(start_day: date, end_day: date) -> list[date]:
     sessions = []
     day = start_day
     while day <= end_day:
-        if day.weekday() < 5 and day.isoformat() not in holidays:
+        if (
+            (day.weekday() < 5 and day.isoformat() not in holidays)
+            or day in NSE_FO_SPECIAL_SESSIONS
+        ):
             sessions.append(day)
         day += timedelta(days=1)
     return sessions
@@ -274,7 +288,7 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
 
     day = first_day
     while day <= today:
-        if day.weekday() < 5:
+        if day.weekday() < 5 or day in NSE_FO_SPECIAL_SESSIONS:
             attempted += 1
             try:
                 frame = _download_day(session, day)
