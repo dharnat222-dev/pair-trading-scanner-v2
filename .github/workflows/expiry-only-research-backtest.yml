@@ -7,6 +7,7 @@ on:
       - research/no-sl-target-mfe-mae
     paths:
       - '.github/workflows/expiry-only-research-backtest.yml'
+      - 'expiry_contract_backtest.py'
 
 permissions:
   contents: read
@@ -52,6 +53,7 @@ jobs:
           name: expiry-only-3y-research-results
           path: |
             output/expiry_contract_pnl_trades.csv
+            output/daily_trade_pnl.csv
             output/expiry_contract_pnl_summary.csv
             output/expiry_contract_backtest_audit.csv
             output/filter_audit.csv
