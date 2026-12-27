@@ -21,6 +21,69 @@ BASE = "https://nsearchives.nseindia.com/content/fo"
 REPORTS = "https://www.nseindia.com/all-reports-derivatives"
 CACHE_DIR = Path("cache/nse_bhavcopy")
 MIN_HISTORY_ROWS = 60
+
+# NSE F&O trading holidays from the Exchange's annual derivatives-segment
+# circulars. Keep this explicit and fail closed for years not covered here;
+# a weekday is not automatically a trading session.
+NSE_FO_HOLIDAYS = {
+    2024: {
+        "2024-01-26", "2024-03-08", "2024-03-25", "2024-03-29",
+        "2024-04-11", "2024-04-17", "2024-05-01", "2024-06-17",
+        "2024-07-17", "2024-08-15", "2024-10-02", "2024-11-01",
+        "2024-11-15", "2024-12-25",
+    },
+    2025: {
+        "2025-02-26", "2025-03-14", "2025-03-31", "2025-04-10",
+        "2025-04-14", "2025-04-18", "2025-05-01", "2025-08-15",
+        "2025-08-27", "2025-10-02", "2025-10-21", "2025-10-22",
+        "2025-11-05", "2025-12-25",
+    },
+    2026: {
+        "2026-01-26", "2026-03-03", "2026-03-26", "2026-03-31",
+        "2026-04-03", "2026-04-14", "2026-05-01", "2026-05-28",
+        "2026-06-26", "2026-09-14", "2026-10-02", "2026-10-20",
+        "2026-11-10", "2026-11-24", "2026-12-25",
+    },
+}
+
+
+def _expected_nse_fo_sessions(start_day: date, end_day: date) -> list[date]:
+    """Return expected NSE F&O sessions using the published annual calendars."""
+    if end_day < start_day:
+        return []
+    years = range(start_day.year, end_day.year + 1)
+    unsupported = [year for year in years if year not in NSE_FO_HOLIDAYS]
+    if unsupported:
+        raise RuntimeError(
+            "NSE F&O holiday calendar is not configured for year(s): "
+            + ", ".join(map(str, unsupported))
+            + ". Update the official calendar before scanning."
+        )
+    holidays = set().union(*(NSE_FO_HOLIDAYS[year] for year in years))
+    sessions = []
+    day = start_day
+    while day <= end_day:
+        if day.weekday() < 5 and day.isoformat() not in holidays:
+            sessions.append(day)
+        day += timedelta(days=1)
+    return sessions
+
+
+def _validate_bhavcopy_session_coverage(
+    start_day: date, end_day: date, available_days: set[date]
+) -> None:
+    """Fail closed if an expected F&O session has no downloaded Bhavcopy."""
+    missing = [
+        day for day in _expected_nse_fo_sessions(start_day, end_day)
+        if day not in available_days
+    ]
+    if missing:
+        sample = ", ".join(day.isoformat() for day in missing[:12])
+        extra = f" (+{len(missing) - 12} more)" if len(missing) > 12 else ""
+        raise RuntimeError(
+            f"Missing NSE F&O Bhavcopy for {len(missing)} expected trading session(s): "
+            f"{sample}{extra}. Refusing to calculate returns across missing market days."
+        )
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36",
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -188,6 +251,7 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
     first_day = today - timedelta(days=max(lookback_days, 365))
     contract_frames = []
     attempted = downloaded = missing = 0
+    available_bhavcopy_days: set[date] = set()
 
     day = first_day
     while day <= today:
@@ -201,6 +265,7 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
                 missing += 1
             else:
                 downloaded += 1
+                available_bhavcopy_days.add(day)
                 required = {"TradDt", "TckrSymb", "FinInstrmTp", "XpryDt", "ClsPric",
                             "TtlTradgVol", "OpnIntrst", "NewBrdLotQty"}
                 absent = required - set(frame.columns)
@@ -228,6 +293,8 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
                 print(f"NSE history progress: {attempted} weekdays checked; {downloaded} files loaded; {missing} unavailable", flush=True)
             time.sleep(0.12)
         day += timedelta(days=1)
+
+    _validate_bhavcopy_session_coverage(first_day, today, available_bhavcopy_days)
 
     if not contract_frames:
         raise RuntimeError("NSE returned no Stock Futures (STF) history for the requested universe.")
