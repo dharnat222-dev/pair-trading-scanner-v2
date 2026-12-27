@@ -620,6 +620,9 @@ def main():
                 actual_close_prices.at[latest_date, ticker] * lot_size_data.at[latest_date, ticker]
             )
 
+    # Preserve the discovery candidates for historical backtesting. The backtest
+    # applies the one-lot notional rule using each historical entry date, not today's values.
+    historical_candidate_pairs = list(pairs)
     pre_lot_filter_pairs = len(pairs)
     eligible_pairs = []
     lot_value_rejected = 0
@@ -763,8 +766,11 @@ def main():
         backtest_ratio_breakouts(ratio_series, output_dir)
         backtest_expiry_pairs(
             close_prices, contract_history,
-            list(zip(df["Ticker1"].astype(str), df["Ticker2"].astype(str))),
-            output_dir=output_dir
+            historical_candidate_pairs,
+            output_dir=output_dir,
+            volume_data=volume_data,
+            oi_data=oi_data,
+            max_one_lot_value_difference=MAX_ONE_LOT_VALUE_DIFFERENCE
         )
 
         final_columns = [
