@@ -11,9 +11,10 @@ def _run_analyzer(monkeypatch, z_direction):
     x = 100.0 * np.cumprod(1.0 + steps)
 
     reference = np.sin(np.arange(n - 1) * 1.7) * 0.0005
-    target = float(reference.mean())
+    target_window = reference[-30:]  # analyze_pair uses the latest 30 prior residuals
+    target = float(target_window.mean())
     if z_direction > 0:
-        final = target + 3.0 * float(reference.std())
+        final = target + 3.0 * float(target_window.std())
     elif z_direction < 0:
         final = target - 3.0 * float(reference.std())
     else:
