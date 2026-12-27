@@ -15,31 +15,82 @@ import numpy as np
 import pandas as pd
 
 
-def _scanner_residual_zscore(history: pd.DataFrame, ticker1: str, ticker2: str,
-                             zscore_window: int = 30):
-    """Fast pre-screen matching PairAnalyzer's expanding OLS residual Z-score."""
+def _scanner_residual_zscore_series(history: pd.DataFrame, ticker1: str, ticker2: str,
+                                      zscore_window: int = 30) -> pd.Series:
+    """Vectorized expanding-OLS residual Z-scores matching PairAnalyzer.
+
+    For each date, OLS is fitted on all valid observations through that date.
+    The current residual is compared with the prior 30 residuals recalculated
+    under that same date's OLS fit, exactly as PairAnalyzer does.
+    """
     pair = history[[ticker1, ticker2]].dropna()
     if len(pair) < 60:
-        return None
+        return pd.Series(dtype=float)
     x = pair[ticker1].to_numpy(dtype=float)
     y = pair[ticker2].to_numpy(dtype=float)
     if not np.isfinite(x).all() or not np.isfinite(y).all():
-        return None
-    design = np.column_stack((np.ones(len(x)), x))
-    try:
-        params, _, _, _ = np.linalg.lstsq(design, y, rcond=None)
-        spread = y - design @ params
-    except (ValueError, np.linalg.LinAlgError):
-        return None
-    rolling_window = min(zscore_window, max(20, len(spread) // 2))
-    reference = spread[-(rolling_window + 1):-1]
-    if len(reference) < 20:
-        return None
-    spread_std = float(np.std(reference))
-    if not np.isfinite(spread_std) or spread_std <= 0:
-        return 0.0
-    zscore = float((spread[-1] - np.mean(reference)) / spread_std)
-    return zscore if np.isfinite(zscore) else None
+        return pd.Series(dtype=float)
+
+    n = len(x)
+    # Prefix sums make each expanding OLS fit and prior-window residual
+    # moments O(1), avoiding a quadratic loop over all historical dates.
+    def prefix(values):
+        return np.concatenate(([0.0], np.cumsum(values, dtype=float)))
+
+    px, py = prefix(x), prefix(y)
+    pxx, pyy, pxy = prefix(x * x), prefix(y * y), prefix(x * y)
+    z_values = np.full(n, np.nan, dtype=float)
+    for k in range(59, n):
+        count = k + 1
+        sx, sy = px[count], py[count]
+        sxx, sxy = pxx[count], pxy[count]
+        denominator = count * sxx - sx * sx
+        if not np.isfinite(denominator) or denominator <= 1e-12:
+            continue
+        beta = (count * sxy - sx * sy) / denominator
+        alpha = (sy - beta * sx) / count
+        if not np.isfinite(alpha) or not np.isfinite(beta):
+            continue
+
+        window = min(zscore_window, max(20, count // 2))
+        left, right = k - window, k
+        n_ref = right - left
+        if n_ref < 20:
+            continue
+        rx = px[right] - px[left]
+        ry = py[right] - py[left]
+        rxx = pxx[right] - pxx[left]
+        ryy = pyy[right] - pyy[left]
+        rxy = pxy[right] - pxy[left]
+
+        residual_mean = (ry - alpha * n_ref - beta * rx) / n_ref
+        residual_second = (
+            ryy - 2.0 * alpha * ry - 2.0 * beta * rxy
+            + alpha * alpha * n_ref + 2.0 * alpha * beta * rx
+            + beta * beta * rxx
+        ) / n_ref
+        variance = residual_second - residual_mean * residual_mean
+        if not np.isfinite(variance):
+            continue
+        if variance < 0 and variance > -1e-9:
+            variance = 0.0
+        if variance <= 0:
+            z_values[k] = 0.0
+            continue
+        current_residual = y[k] - alpha - beta * x[k]
+        z = (current_residual - residual_mean) / np.sqrt(variance)
+        if np.isfinite(z):
+            z_values[k] = float(z)
+
+    return pd.Series(z_values, index=pair.index, name="Z_Score")
+
+
+def _scanner_residual_zscore(history: pd.DataFrame, ticker1: str, ticker2: str,
+                             zscore_window: int = 30):
+    """Return latest valid value; retained as a small testable helper."""
+    series = _scanner_residual_zscore_series(history, ticker1, ticker2, zscore_window)
+    valid = series.dropna()
+    return None if valid.empty else float(valid.iloc[-1])
 
 
 def backtest_expiry_pairs(adjusted_prices, contract_history, candidate_pairs,
@@ -106,18 +157,22 @@ def backtest_expiry_pairs(adjusted_prices, contract_history, candidate_pairs,
             continue
         last_exit = None
 
-        # Use the complete date index, but only information available through i.
-        for signal_i in range(59, len(prices) - 1):
-            signal_date = pd.Timestamp(prices.index[signal_i]).normalize()
+        # Vectorized walk-forward OLS Z-scores: one expanding fit per date,
+        # with no future rows used. Expensive PairAnalyzer cointegration and
+        # quality filters run only on dates where |Z| reaches the entry threshold.
+        z_series = _scanner_residual_zscore_series(
+            prices, t1, t2, analyzer.zscore_window
+        )
+        for signal_date, precheck_z in z_series.dropna().items():
+            signal_date = pd.Timestamp(signal_date).normalize()
+            if abs(float(precheck_z)) < ZSCORE_ENTRY:
+                continue
+            signal_i = prices.index.get_loc(signal_date)
+            if not isinstance(signal_i, (int, np.integer)):
+                continue
+            if signal_i + 1 >= len(prices):
+                continue
             if last_exit is not None and signal_date <= last_exit:
-                continue
-            # A signal must have both legs' price on its own date.
-            if pd.isna(prices.iloc[signal_i][t1]) or pd.isna(prices.iloc[signal_i][t2]):
-                continue
-
-            history = prices.iloc[:signal_i + 1]
-            precheck_z = _scanner_residual_zscore(history, t1, t2, analyzer.zscore_window)
-            if precheck_z is None or abs(precheck_z) < ZSCORE_ENTRY:
                 continue
             audit["historical_signals_pre_screen"] += 1
 
