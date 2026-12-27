@@ -752,6 +752,16 @@ def main():
     output_dir = "output"
     os.makedirs(output_dir, exist_ok=True)
 
+    # Historical expiry research must run even when today's qualified watchlist is empty.
+    backtest_expiry_pairs(
+        close_prices, contract_history,
+        historical_candidate_pairs,
+        output_dir=output_dir,
+        volume_data=volume_data,
+        oi_data=oi_data,
+        max_one_lot_value_difference=MAX_ONE_LOT_VALUE_DIFFERENCE
+    )
+
     if not df.empty:
         df["MeanReversion_Prob"] = df.apply(get_mean_reversion_probability, axis=1)
         df["MeanReversion_Rating"] = df.apply(get_mean_reversion_rating, axis=1)
@@ -764,14 +774,6 @@ def main():
             output_dir
         )
         backtest_ratio_breakouts(ratio_series, output_dir)
-        backtest_expiry_pairs(
-            close_prices, contract_history,
-            historical_candidate_pairs,
-            output_dir=output_dir,
-            volume_data=volume_data,
-            oi_data=oi_data,
-            max_one_lot_value_difference=MAX_ONE_LOT_VALUE_DIFFERENCE
-        )
 
         final_columns = [
             "Ticker1", "Action1", "Ticker2", "Action2", "Net_Score", "Z_Score",
