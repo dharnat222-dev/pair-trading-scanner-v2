@@ -7,7 +7,7 @@ import pair_engine
 
 def _run_analyzer(monkeypatch, z_direction):
     n = 80
-    steps = 0.001 + np.sin(np.arange(n)) * 0.0001
+    steps = 0.01 + np.sin(np.arange(n)) * 0.0001
     x = 100.0 * np.cumprod(1.0 + steps)
 
     reference = np.sin(np.arange(n - 1) * 1.7) * 0.05
