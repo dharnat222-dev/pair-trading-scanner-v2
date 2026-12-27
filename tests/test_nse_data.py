@@ -226,3 +226,42 @@ def test_december_2023_dates_remain_expected_trading_sessions():
     sessions = _expected_nse_fo_sessions(date(2023, 12, 27), date(2024, 1, 2))
     assert date(2023, 12, 28) in sessions
     assert date(2023, 12, 29) in sessions
+
+
+def test_roll_gap_uses_latest_prior_overlap_when_previous_session_leg_missing():
+    import pandas as pd
+    from nse_data import _find_roll_gap
+
+    contracts = pd.DataFrame({
+        "Symbol": ["ABC", "ABC"],
+        "TradeDate": pd.to_datetime(["2026-12-22", "2026-12-22"]),
+        "ExpiryDate": pd.to_datetime(["2026-12-31", "2027-01-28"]),
+        "Close": [100.0, 102.5],
+    })
+    result = _find_roll_gap(
+        contracts, "ABC", pd.Timestamp("2026-12-31"),
+        pd.Timestamp("2027-01-28"), pd.Timestamp("2026-12-24"),
+        max_lookback_days=7,
+    )
+    assert result is not None
+    gap, overlap_date = result
+    assert gap == 2.5
+    assert overlap_date == pd.Timestamp("2026-12-22")
+
+
+def test_roll_gap_never_uses_future_overlap_or_unverified_prices():
+    import pandas as pd
+    from nse_data import _find_roll_gap
+
+    contracts = pd.DataFrame({
+        "Symbol": ["ABC", "ABC"],
+        "TradeDate": pd.to_datetime(["2026-12-25", "2026-12-25"]),
+        "ExpiryDate": pd.to_datetime(["2026-12-31", "2027-01-28"]),
+        "Close": [100.0, 102.5],
+    })
+    result = _find_roll_gap(
+        contracts, "ABC", pd.Timestamp("2026-12-31"),
+        pd.Timestamp("2027-01-28"), pd.Timestamp("2026-12-24"),
+        max_lookback_days=7,
+    )
+    assert result is None
