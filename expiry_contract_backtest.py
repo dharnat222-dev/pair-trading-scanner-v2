@@ -12,7 +12,7 @@ import numpy as np
 
 def backtest_expiry_pairs(adjusted_prices, contract_history, qualified_pairs,
                           output_dir="output", stop_loss=10000.0,
-                          profit_target=25000.0, cost_rate_per_side=0.00112):
+                          profit_target=25000.0):
     os.makedirs(output_dir, exist_ok=True)
     required = {"TradeDate", "ExpiryDate", "Symbol", "Close", "LotSize"}
     missing = required - set(contract_history.columns)
@@ -62,7 +62,7 @@ def backtest_expiry_pairs(adjusted_prices, contract_history, qualified_pairs,
             p1, p2 = float(e1["Close"]), float(e2["Close"])
             high = float(z.iloc[sig_i]) >= 2
             s1, s2 = (-1, 1) if high else (1, -1)
-            entry_cost = (p1*q1 + p2*q2) * cost_rate_per_side
+            entry_cost = 0.0  # Costs intentionally excluded; user will calculate separately.
             common_dates = sorted(set(g1.index) & set(g2.index))
             marks = [d for d in common_dates if entry_date <= d <= expiry]
             if not marks:
@@ -71,8 +71,8 @@ def backtest_expiry_pairs(adjusted_prices, contract_history, qualified_pairs,
             for d in marks:
                 m1, m2 = float(g1.loc[d, "Close"]), float(g2.loc[d, "Close"])
                 gross_now = s1*(m1-p1)*q1 + s2*(m2-p2)*q2
-                exit_cost_now = (m1*q1 + m2*q2) * cost_rate_per_side
-                net_now = gross_now - entry_cost - exit_cost_now
+                exit_cost_now = 0.0
+                net_now = gross_now
                 if net_now <= -abs(stop_loss):
                     exit_date, reason = d, "STOP_LOSS"
                     break
@@ -81,8 +81,8 @@ def backtest_expiry_pairs(adjusted_prices, contract_history, qualified_pairs,
                     break
             x1, x2 = float(g1.loc[exit_date, "Close"]), float(g2.loc[exit_date, "Close"])
             gross = s1*(x1-p1)*q1 + s2*(x2-p2)*q2
-            exit_cost = (x1*q1 + x2*q2) * cost_rate_per_side
-            net = gross - entry_cost - exit_cost
+            exit_cost = 0.0
+            net = gross
             trades.append({
                 "Ticker1":t1, "Ticker2":t2, "SignalDate":signal_date.date().isoformat(),
                 "EntryDate":entry_date.date().isoformat(), "ExitDate":exit_date.date().isoformat(),
@@ -117,7 +117,7 @@ def backtest_expiry_pairs(adjusted_prices, contract_history, qualified_pairs,
             "Profit_Target_Trades":int((trades_df["Exit_Reason"]=="PROFIT_TARGET").sum()),
             "Expiry_Exit_Trades":int((trades_df["Exit_Reason"]=="EXPIRY").sum()),
             "Rollover":"NO", "Stop_Loss_INR":abs(stop_loss), "Profit_Target_INR":abs(profit_target),
-            "Cost_Assumption_Per_Side":cost_rate_per_side
+            "Costs_Included":"NO (user calculates separately)"
         }])
     summary.to_csv(summary_path, index=False)
     print("Expiry-contract P&L backtest complete: exact contracts only; no rollover.", flush=True)
