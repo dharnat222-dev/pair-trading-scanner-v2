@@ -169,6 +169,45 @@ def _find_price_anomaly_symbols(close: pd.DataFrame, max_abs_daily_return: float
     return flagged
 
 
+def _find_roll_gap(
+    contracts: pd.DataFrame,
+    symbol: str,
+    old_expiry: pd.Timestamp,
+    new_expiry: pd.Timestamp,
+    prior_date: pd.Timestamp,
+    max_lookback_days: int = 7,
+):
+    """Find a verified old/new contract price overlap on or before the roll.
+
+    NSE bhavcopy can occasionally omit one leg on the immediately preceding
+    session. Use the most recent earlier overlap (past data only), but never
+    look forward or guess a roll gap. Return (gap, overlap_date), else None.
+    """
+    prior_date = pd.Timestamp(prior_date)
+    lower_bound = prior_date - pd.Timedelta(days=max_lookback_days)
+    history = contracts.loc[
+        (contracts["Symbol"] == symbol)
+        & (contracts["TradeDate"] <= prior_date)
+        & (contracts["TradeDate"] >= lower_bound)
+    ]
+    for overlap_date, rows in history.sort_values("TradeDate", ascending=False).groupby("TradeDate", sort=False):
+        old_rows = rows.loc[rows["ExpiryDate"] == old_expiry]
+        new_rows = rows.loc[rows["ExpiryDate"] == new_expiry]
+        if old_rows.empty or new_rows.empty:
+            continue
+        old_close = float(old_rows.iloc[0]["Close"])
+        new_close = float(new_rows.iloc[0]["Close"])
+        gap = new_close - old_close
+        if (
+            np.isfinite(old_close) and np.isfinite(new_close)
+            and old_close > 0 and new_close > 0
+            and np.isfinite(gap)
+            and abs(gap) < max(abs(old_close), abs(new_close), 1.0)
+        ):
+            return gap, pd.Timestamp(overlap_date)
+    return None
+
+
 def _exclude_unsafe_roll_symbols(selected: pd.DataFrame, unsafe_symbols: set[str]) -> pd.DataFrame:
     """Exclude symbols with unresolved futures rolls; retain all other symbols."""
     if not unsafe_symbols:
@@ -428,24 +467,22 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
             prior_date = previous["TradeDate"]
             old_expiry = previous["ExpiryDate"]
             new_expiry = current["ExpiryDate"]
-            same_day_contracts = contracts[
-                (contracts["Symbol"] == symbol) &
-                (contracts["TradeDate"] == prior_date)
-            ]
-            old_match = same_day_contracts[same_day_contracts["ExpiryDate"] == old_expiry]
-            new_match = same_day_contracts[same_day_contracts["ExpiryDate"] == new_expiry]
-            if old_match.empty or new_match.empty:
+            roll_gap = _find_roll_gap(
+                contracts, symbol, old_expiry, new_expiry, prior_date,
+                max_lookback_days=7,
+            )
+            if roll_gap is None:
                 missing_roll_gap.append(f"{symbol}:{pd.Timestamp(current['TradeDate']).date()}")
                 unsafe_roll_symbols.add(symbol)
                 continue
 
-            old_close = float(old_match.iloc[0]["Close"])
-            new_close = float(new_match.iloc[0]["Close"])
-            gap = new_close - old_close
-            if not (pd.notna(gap) and abs(gap) < max(abs(old_close), abs(new_close), 1.0)):
-                missing_roll_gap.append(f"{symbol}:{pd.Timestamp(current['TradeDate']).date()}")
-                unsafe_roll_symbols.add(symbol)
-                continue
+            gap, overlap_date = roll_gap
+            if overlap_date != pd.Timestamp(prior_date):
+                print(
+                    f"Roll overlap fallback: {symbol} {pd.Timestamp(current['TradeDate']).date()} "
+                    f"used prior verified overlap {overlap_date.date()} (gap {gap:.4f})",
+                    flush=True,
+                )
 
             # Shift all observations before the roll by the observed contract gap.
             selected.loc[row_indices[:pos], "AdjustedClose"] += gap
