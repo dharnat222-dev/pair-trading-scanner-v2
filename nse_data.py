@@ -392,7 +392,7 @@ def load_nse_futures_history(tickers: list[str], lookback_days: int = 365, inclu
     landing.raise_for_status()
     print(f"NSE reports page: HTTP {landing.status_code}", flush=True)
 
-    today = datetime.now(IST).date()
+    today = _latest_completed_nse_trade_date()
     first_day = today - timedelta(days=max(lookback_days, 365))
     contract_frames = []
     attempted = downloaded = missing = 0
